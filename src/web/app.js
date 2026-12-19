@@ -773,7 +773,9 @@ document.addEventListener("alpine:init", () => {
     quantFor = quantKey(f);
     const m = f.kind === "diffusion_models" && f.arch && MOCK.models.find((x) => x.arch === f.arch);
     const w = m ? (m.defaultWeights || {})[HW().key || "cpu"] : "";
-    s.quant.target = ["int8", "mixed", "int4"].includes(w) ? w : "int8";
+    // Written after this flush: a write from inside an effect left the summary line on the old format while the
+    // button showed the new one (home, qwen_3_4b: int8 lit, "_int4" file, 2026-12-19).
+    setTimeout(() => { s.quant.target = ["int8", "mixed", "int4"].includes(w) ? w : "int8"; });
   });
 
   // Remember the weights picked for each model (see the model switch above).
@@ -1165,7 +1167,11 @@ function ramPeak() {
   let dit = m.ramGB[wclass(weightsOf(m), m)];
   if (S().loras.some((l) => l.on)) dit += m.ramLoraGB || 0;
   if (cn) dit += cn.ramAddGB ?? cn.gb ?? 0;
-  const te = tePart().ramGB ?? tePart().gb, vae = vaePart().gb + (vaePart().buf512 || 0) * area;
+  // A text encoder file bigger than the catalog's (the bf16 qwen_3_4b, 8.04 GB, in place of int8 4.42) adds its
+  // extra size: home, klein on the GT 1030, sd-server peak 8.28 GB with it, the panel said 4.3 (2026-12-19).
+  const tp = tePart(), teReal = tp.have && SIZES.get(fileName(tp));
+  const te = (tp.ramGB ?? tp.gb) + Math.max(0, teReal ? teReal - tp.gb : 0);
+  const vae = vaePart().gb + (vaePart().buf512 || 0) * area;
   return Math.round(Math.max(te, dit, vae) * 10) / 10;
 }
 function fit() {
