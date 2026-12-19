@@ -292,5 +292,8 @@
   "restarting the engine on the processor…": "正在用处理器重启引擎…",
   "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "引擎无法读取此文件（NVFP4 层）。请在 Quantization 选项卡中将其转换为 int8，新文件会自动选中。",
   "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "引擎无法读取此文件。请在 Quantization 选项卡中将其转换为 int8，然后选择新文件。",
-  "Convert this file first: the engine cannot read its NVFP4 layers.": "请先转换此文件：引擎无法读取其中的 NVFP4 层。"
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "请先转换此文件：引擎无法读取其中的 NVFP4 层。",
+  "with FrugalSDCPP patches": "含 FrugalSDCPP 补丁",
+  "official build": "官方构建",
+  "The stable-diffusion.cpp that makes the pictures on this PC": "在这台电脑上生成图片的 stable-diffusion.cpp"
 }

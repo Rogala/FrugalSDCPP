@@ -58,6 +58,40 @@ type Server struct {
 	down   sdcpp.Downloader
 	hwOnce sync.Once
 	hw     hardware.Info
+
+	infoMu    sync.Mutex
+	info      *sdcpp.Info
+	infoBuild string
+	infoTried time.Time // a failed ask is not repeated on every status poll
+}
+
+// buildInfo asks the sd-server in use once which sd.cpp it is (again when another one is used): the build the
+// app picked, else the sd_server path of config.json.
+func (s *Server) buildInfo() *sdcpp.Info {
+	server, name := "", ""
+	if s.Build != nil && sdcpp.Installed(s.SdcppDir, *s.Build) {
+		server, name = sdcpp.Server(s.SdcppDir, *s.Build), s.Build.Name
+	} else if s.Engine != nil {
+		server = s.Engine.Config().Server
+	}
+	if server == "" {
+		return nil
+	}
+	s.infoMu.Lock()
+	defer s.infoMu.Unlock()
+	if s.info != nil && s.infoBuild == server {
+		return s.info
+	}
+	if s.infoBuild == server && time.Since(s.infoTried) < 30*time.Second {
+		return nil
+	}
+	s.info, s.infoBuild, s.infoTried = nil, server, time.Now()
+	in := sdcpp.Describe(server, name)
+	if in.Version == "" {
+		return nil
+	}
+	s.info = &in
+	return s.info
 }
 
 // EngineInfo is what the UI needs to offer the sd-server download.
@@ -212,10 +246,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // statusView is the engine state plus the PC it runs on and where pictures are saved.
 type statusView struct {
 	engine.State
-	Hardware  hardware.Info `json:"hardware"`
-	OutputDir string        `json:"output_dir,omitempty"`
-	Sdcpp     *EngineInfo   `json:"sdcpp,omitempty"`
-	Version   string        `json:"version"`
+	Hardware   hardware.Info `json:"hardware"`
+	OutputDir  string        `json:"output_dir,omitempty"`
+	Sdcpp      *EngineInfo   `json:"sdcpp,omitempty"`
+	SdcppBuild *sdcpp.Info   `json:"sdcpp_build,omitempty"` // which sd.cpp runs: shown in the top bar and the report
+	Version    string        `json:"version"`
 }
 
 func (s *Server) status(w http.ResponseWriter) {
@@ -240,6 +275,7 @@ func (s *Server) status(w http.ResponseWriter) {
 			Installed: sdcpp.Installed(s.SdcppDir, *s.Build), Published: s.Build.Published(), GPU: s.GPU,
 			Download: s.down.Progress()}
 	}
+	v.SdcppBuild = s.buildInfo()
 	writeJSON(w, v)
 }
 

@@ -292,5 +292,8 @@
   "restarting the engine on the processor…": "reiniciando o motor no processador…",
   "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "o motor não consegue ler este arquivo (camadas NVFP4). Converta-o para int8 na aba Quantization; o novo arquivo é escolhido sozinho.",
   "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "o motor não consegue ler este arquivo. Converta-o para int8 na aba Quantization e escolha o novo arquivo.",
-  "Convert this file first: the engine cannot read its NVFP4 layers.": "Converta este arquivo primeiro: o motor não lê as camadas NVFP4 dele."
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "Converta este arquivo primeiro: o motor não lê as camadas NVFP4 dele.",
+  "with FrugalSDCPP patches": "com as correções do FrugalSDCPP",
+  "official build": "compilação oficial",
+  "The stable-diffusion.cpp that makes the pictures on this PC": "O stable-diffusion.cpp que gera as imagens neste PC"
 }

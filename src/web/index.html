@@ -22,7 +22,6 @@
   <span class="mock" :class="'engine-' + $store.ui.engine.status" x-text="engineText()" :title="$store.ui.engine.error"></span>
   <a class="link report" :href="reportURL()" target="_blank" rel="noopener" x-text="t('Report a problem')"
      :title="t('Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.')"></a>
-  <span class="hw" x-text="hwText()"></span>
 </header>
 
 <header class="topbar" x-show="$store.ui.dockOnly" x-cloak>
@@ -84,6 +83,9 @@
         </div>
       </div>
     </div>
+    <!-- This PC and the stable-diffusion.cpp build that makes the pictures (user, 2026-12-19: under the prompt). -->
+    <div class="pcline" x-text="hwText() + (buildText() ? ' · ' + buildText() : '')"
+         :title="hwText() + '\n' + t('The stable-diffusion.cpp that makes the pictures on this PC') + ': ' + buildText()"></div>
   </section>
 
 
@@ -606,6 +608,7 @@
     <section>
       <h3 x-text="t('Engine and hardware')"></h3>
       <p class="dim" x-text="hwText()"></p>
+      <p class="dim" x-show="buildText()" x-text="buildText()"></p>
       <div class="two">
         <label class="field"><span x-text="t('Backend')"></span>
           <select x-model="$store.ui.backend">

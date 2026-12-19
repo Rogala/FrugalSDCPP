@@ -639,7 +639,7 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function defaults() {
   const m = MOCK.models[0];
   return {
-    theme: "dark", dock: "right", lang: browserLang(), hw: null, hwKey: "", outputDir: "", version: "", sdcpp: null, quantFiles: null,
+    theme: "dark", dock: "right", lang: browserLang(), hw: null, hwKey: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
     backend: "auto", threads: MOCK.hardware.threads, weights: "int8", weightsBy: {},
     // Without tiling, GPUs with 2 GB or less run out of memory in the VAE (home: OOM at 768x512, Vulkan device lost).
     vaeTiling: !!MOCK.hardware.gpu && MOCK.hardware.vramGB <= 2, livePreview: true,
@@ -903,6 +903,7 @@ function reportURL() {
     `FrugalSDCPP: ${s.version || "?"}`,
     `PC: ${hwText(true)}`,
     `Engine: ${e.status || "?"}${e.error ? ` (${e.error.split(/[A-Z]:\\/)[0].trim()})` : ""}`,
+    `Build: ${buildText(true) || "?"}${s.sdcppBuild && s.sdcppBuild.patches ? ` (patches ${s.sdcppBuild.patches})` : ""}`,
     `Model: ${m.name} · ${fileName(ditPart())} · ${fileName(tePart())} · ${fileName(vaePart())}`,
     `Mode: ${s.mode}, ${w}x${h}, ${s.steps} steps, ${s.sampler} / ${s.scheduler}`,
     `Measured here: ${learned != null ? `${learned} s/step at 512x512` : "no picture yet"}`,
@@ -2163,6 +2164,7 @@ async function watchEngine() {
       S().outputDir = st.output_dir || "";
       S().version = st.version || "";
       S().sdcpp = st.sdcpp || null;
+      S().sdcppBuild = st.sdcpp_build || null;
       applyHardware(st);
       if (first) {
         await scanModels();
@@ -2205,6 +2207,15 @@ async function sdcppDownload() {
   }
 }
 
+// Which stable-diffusion.cpp runs: shown in the top bar, sent in the problem report, quoted in the release notes.
+// Our builds (processor, Vulkan) carry the FrugalSDCPP patches; the CUDA one is the official build.
+function buildText(english = false) {
+  const i = S().sdcppBuild;
+  if (!i) return "";
+  const tr = english ? (x) => x : t;
+  const kind = { cpu: "CPU", vulkan: "Vulkan", cuda12: "CUDA 12" }[i.build] || i.build;
+  return `sd.cpp ${i.version} · ${kind} · ${i.patches ? tr("with FrugalSDCPP patches") : tr("official build")}`;
+}
 function engineText() {
   const e = S().engine;
   if (e.status === "ready") {

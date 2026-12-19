@@ -93,6 +93,7 @@ textarea { resize: none; width: 100%; }
 .mock { color: var(--warn); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mock.engine-ready { color: var(--ok); }
 .mock.engine-failed { color: var(--bad); }
+.pcline { color: var(--muted); font-size: 12px; padding: 2px 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hw { margin-left: auto; color: var(--text); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- layout ---------- */
