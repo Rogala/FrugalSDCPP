@@ -26,10 +26,11 @@ Everything runs on your PC; nothing is sent anywhere.
 
 ## Start
 
-1. Download `FrugalSDCPP-0.1.0-beta-win-x64.zip` from [Releases](https://github.com/Rogala/FrugalSDCPP/releases) and
-   unpack it anywhere (a folder with enough free space for the models).
-2. Double-click `FrugalSDCPP.exe`. The interface opens in your browser at http://127.0.0.1:7650/.
-   Windows may warn about an unknown publisher (the program is not signed yet): **More info → Run anyway**.
+1. Download FrugalSDCPP from [Releases](https://github.com/Rogala/FrugalSDCPP/releases): `…-win-x64.7z` (smaller;
+   unpack it with [7-Zip](https://www.7-zip.org/)) or `…-win-x64.zip`. Unpack it anywhere, into a folder with enough
+   free space for the models.
+2. Double-click `run_FrugalSDCPP.bat` (or `FrugalSDCPP.exe`: the bat only starts it, open it in Notepad to see).
+   The interface opens in your browser at http://127.0.0.1:7650/.
 3. **The engine.** A processor-only PC and AMD / Intel cards need no download: the engine comes in `sdcpp/cpu/` and
    `sdcpp/vulkan/`. With an NVIDIA card, FrugalSDCPP offers to download the official CUDA build of
    stable-diffusion.cpp once (about 1 GB); every file is checked against its SHA-256.
@@ -41,6 +42,18 @@ Everything runs on your PC; nothing is sent anywhere.
 6. Write what you want to see and press **Generate**.
 
 Close the black `FrugalSDCPP` window to stop it.
+
+### "Windows protected your PC"
+
+FrugalSDCPP is not signed with a paid certificate yet, so Windows may warn about an unknown publisher. Either:
+
+- before unpacking, right-click the downloaded `.zip` → **Properties** → tick **Unblock** → **OK**; then nothing
+  inside asks again; or
+- in the warning, press **More info → Run anyway**.
+
+Unpacking the `.7z` with 7-Zip usually avoids the warning. To check the files first: every release lists the SHA-256 of
+each archive and a [VirusTotal](https://www.virustotal.com/) scan of it, and the whole source is here to read or build
+yourself (`src/README.md`).
 
 ## Models
 
@@ -64,6 +77,7 @@ GT 1030 2 GB Mage-Flow 23 s, Anima 55 s, FLUX.2 klein 68 s.
 | | |
 |---|---|
 | `FrugalSDCPP.exe` | the program: double-click it |
+| `run_FrugalSDCPP.bat` | starts `FrugalSDCPP.exe`, for those used to ComfyUI's `run_*.bat` |
 | `config.json` | settings: the engine, the model folders, the output folder |
 | `sdcpp/` | stable-diffusion.cpp, the engine that draws: `cpu/` and `vulkan/` come with FrugalSDCPP, `cuda12/` is downloaded |
 | `models/` | your model files, one folder per kind (see `models/README.md`) |
