@@ -17,7 +17,29 @@ type Info struct {
 	Patches string `json:"patches,omitempty"` // fingerprint of the FrugalSDCPP patches; empty for an official build
 }
 
-var versionRE = regexp.MustCompile(`version\s+(\S+?)\+?,`)
+var (
+	versionRE = regexp.MustCompile(`version\s+(\S+?)\+?,`)
+	commitRE  = regexp.MustCompile(`commit\s+([0-9a-f]{7,40})`)
+)
+
+// versionOf reads the tag from sd-server --version. The official CUDA build says "version unknown, commit
+// da36a8e" (home, GT 1030, 2026-12-19): a commit that ends Tag is that tag, another one is shown as the commit.
+func versionOf(out string) string {
+	v := ""
+	if m := versionRE.FindStringSubmatch(out); m != nil {
+		v = m[1]
+	}
+	if v != "" && v != "unknown" {
+		return v
+	}
+	if m := commitRE.FindStringSubmatch(out); m != nil {
+		if strings.HasSuffix(Tag, "-"+m[1]) {
+			return Tag
+		}
+		return "commit " + m[1]
+	}
+	return v
+}
 
 // Describe asks the sd-server at server for its version ("stable-diffusion.cpp version master-1266-da36a8e+,
 // commit da36a8e", about 40 ms) and reads patches.stamp next to it, which our builds carry. build names the kind;
@@ -45,8 +67,6 @@ func Describe(server, build string) Info {
 	if err != nil && len(out) == 0 {
 		return in
 	}
-	if m := versionRE.FindSubmatch(out); m != nil {
-		in.Version = string(m[1])
-	}
+	in.Version = versionOf(string(out))
 	return in
 }
