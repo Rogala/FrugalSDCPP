@@ -121,6 +121,9 @@ const MOCK = {
       secPerStep512: { "cpu": { int8: 10.1, mixed: 10.3, int4: 11.5, original: 103 }, "cuda-gt1030": { int8: 19.1, mixed: 18.1, int4: 10.0 } },
       // 768x768 int8: 21.5 s/step = x2.13 for x2.25 pixels. GT 1030: int4 19.9 (x2.0), int8 36.2 (x1.89), so 0.85.
       areaExp: { "cpu": 0.93, "cuda-gt1030": 0.85 },
+      // GT 1030 int4 at 1024x1024: 58.5 s/step, x5.85 of 512 (home, 2026-12-19: the estimate said 224 s, it took 333 s).
+      // Up to 768 the card keeps up, past it the cost jumps, so one exponent cannot fit: measured points instead.
+      areaPoints: { "cuda-gt1030": [[1, 1], [2.25, 1.99], [4, 5.85]] },
       defaultWeights: { "cuda-gt1030": "int4" },
       // The prompt: klein's template is longer than Z-Image's, 6.3 s on the GT 1030 PC (Z-Image 2.4 s there).
       promptSec: { "cuda-gt1030": 6.3 },
@@ -1172,6 +1175,17 @@ function ramPeak() {
   const tp = tePart(), teReal = tp.have && SIZES.get(fileName(tp));
   const te = (tp.ramGB ?? tp.gb) + Math.max(0, teReal ? teReal - tp.gb : 0);
   const vae = vaePart().gb + (vaePart().buf512 || 0) * area;
+  // A card with little memory runs with --offload-to-cpu (sdcpp.Tuning: under 6 GB): the model, the text encoder and
+  // the VAE all stay in RAM at once. Home, GT 1030, klein int4 (2.02 GB file): 5.75 GB with the int8 encoder
+  // (4.42 GB), 8.28 GB with bf16 (8.04 GB), 6.18 GB at 1024x1024 instead of 512. Fitted on those three:
+  // model + 0.7 x encoder + VAE + 0.3 GB, plus 0.14 GB per extra 512x512 of picture.
+  const g = HW().gpu && HW().vramGB > 0 && HW().vramGB < 6;
+  if (g) {
+    const real = (p) => (p.have && SIZES.get(fileName(p))) || p.gb || 0;
+    const off = real(ditPart()) + 0.7 * (real(tp) || te) + real(vaePart()) + 0.3 + 0.14 * Math.max(0, area - 1)
+      + (cn ? cn.ramAddGB ?? cn.gb ?? 0 : 0);
+    return Math.round(off * 10) / 10;
+  }
   return Math.round(Math.max(te, dit, vae) * 10) / 10;
 }
 function fit() {
@@ -1212,6 +1226,16 @@ function sizeNote() {
 }
 
 // The time of one picture in parts, so the progress line can count down from the real step rate.
+// Cost factor at this area from measured [area, factor] points: straight lines between them on a log-log scale,
+// the nearest segment past either end.
+function areaFromPoints(pts, area) {
+  let i = 1;
+  while (i < pts.length - 1 && area > pts[i][0]) i++;
+  const [a0, f0] = pts[i - 1], [a1, f1] = pts[i];
+  const k = Math.log(f1 / f0) / Math.log(a1 / a0);
+  return f0 * Math.pow(area / a0, k);
+}
+
 function estimateParts() {
   const { w, h } = outputSize();
   const area = (w * h) / (512 * 512), hw = HW().key;
@@ -1225,11 +1249,12 @@ function estimateParts() {
   const m = model(), row = m.secPerStep512[hw] || m.secPerStep512.cpu;
   // Attention grows faster than the linear layers, so the cost rises a bit faster than the pixel count.
   const exp = (m.areaExp || {})[hw] ?? 1.17;
+  const points = (m.areaPoints || {})[hw];
   // The s/step at 512x512 measured on this PC (rule 1: any hardware) wins over the catalog; without it and without
   // catalog numbers for this hardware the estimate is rough (another PC's numbers).
   const wc = wclass(weightsOf(m), m), learned = learnedStep(m), catalog = (m.secPerStep512[hw] || {})[wc];
   const rough = learned == null && catalog == null;
-  let mult = Math.pow(area, exp) * (S().cfg > 1 ? 2 : 1);
+  let mult = (points ? areaFromPoints(points, area) : Math.pow(area, exp)) * (S().cfg > 1 ? 2 : 1);
   const slow = m.slowdown[hw] || m.slowdown.cpu;
   if (S().mode === "controlnet" && S().controls.length) mult *= cnPart().slowdown ?? slow.controlnet;
   if (S().mode === "edit") mult *= slow.edit || 2;

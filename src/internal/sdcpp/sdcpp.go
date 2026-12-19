@@ -60,16 +60,16 @@ func (b Build) Published() bool {
 // The official CUDA build is downloaded: with the CUDA runtime it is about 1 GB.
 var Builds = map[string]Build{
 	"cuda12": {Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12)",
-		Page: "https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1218-1f84309",
+		Page: "https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1266-da36a8e",
 		Assets: []Asset{
-			{officialURL + "sd-master-1f84309-bin-win-cuda12-x64.zip", "a2b64be767e49fb3aba6be3a48338589face9b4146c632be399e188593de0787", 441720417},
+			{officialURL + "sd-master-da36a8e-bin-win-cuda12-x64.zip", "d8798dad2d6badc28f52ee4b8179df44e8cd70cd5bdb2610cb2f0dc7dca46d44", 444001533},
 			{officialURL + "cudart-sd-bin-win-cu12-x64.zip", "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", 563452046},
 		}},
 	"vulkan": {Name: "vulkan", Title: "stable-diffusion.cpp for AMD and other cards (Vulkan, with the FrugalSDCPP patches), included"},
 	"cpu":    {Name: "cpu", Title: "stable-diffusion.cpp for processors (with the FrugalSDCPP patches), included"},
 }
 
-const officialURL = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1218-1f84309/"
+const officialURL = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1266-da36a8e/"
 
 // Choose picks the build for this PC: CUDA for an NVIDIA card, Vulkan for an AMD card, else the processor.
 func Choose(hw hardware.Info) Build {

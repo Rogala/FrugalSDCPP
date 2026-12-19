@@ -12,12 +12,12 @@ not GPL-3.0, so they can go upstream.
 
 ## Build
 
-Base: stable-diffusion.cpp commit `1f843098c1f25f432846aa7e4fc11011b53ff51c` (2026-12-10).
+Base: stable-diffusion.cpp tag `master-1266-da36a8e` (2026-12-19).
 
 ```
 git clone https://github.com/leejet/stable-diffusion.cpp
 cd stable-diffusion.cpp
-git checkout 1f843098c1f25f432846aa7e4fc11011b53ff51c
+git checkout master-1266-da36a8e
 git submodule update --init --recursive
 git apply <path>/cpu-int8-simd.patch <path>/tae-preview-half.patch <path>/anima-lllite.patch
 ```
