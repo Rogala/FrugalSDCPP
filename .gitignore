@@ -1,0 +1,5 @@
+/FrugalSDCPP.exe
+/sdcpp/
+/outputs/
+/logs/
+/models/**/*.safetensors

@@ -1,0 +1,679 @@
+// Package api is FrugalSDCPP's REST API for the browser UI:
+//
+//	GET  /api/status            engine state (off, starting, ready, restarting, failed)
+//	POST /api/generate          one picture; returns {"id": ...}
+//	GET  /api/jobs/{id}         status, progress, latest preview and, when done, the picture
+//	POST /api/jobs/{id}/cancel  stop at the end of the current step
+//	POST /api/save              a finished picture into outputs/<date>/ with its parameters
+//
+// It covers Create (txt2img), IMG2IMG, Inpaint, Outpaint (an inpaint job on a canvas the UI builds) and
+// ControlNet (a Create job with a control picture), with LoRAs.
+package api
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"frugalsdcpp/internal/engine"
+	"frugalsdcpp/internal/hardware"
+	"frugalsdcpp/internal/output"
+	"frugalsdcpp/internal/quant"
+	"frugalsdcpp/internal/sdclient"
+	"frugalsdcpp/internal/sdcpp"
+	"frugalsdcpp/internal/version"
+)
+
+// Server serves /api/. Engine is nil when config.json has no engine: the UI then simulates.
+type Server struct {
+	Engine *engine.Engine
+	Client *sdclient.Client
+	Reason string        // why the engine is off (e.g. a config error), shown in the UI
+	Saver  *output.Saver // where finished pictures go; nil: they stay in the browser only
+
+	// Waiting for an sd-server build: Pending is the engine config to start once Build is in SdcppDir.
+	Pending  *engine.Config
+	Build    *sdcpp.Build
+	SdcppDir string
+	GPU      *hardware.GPU // the card the build is for; nil: the processor
+	Hardware *hardware.Info
+
+	// ModelDirs are the model folders by kind, known from config.json even while the engine is off, so files can be
+	// quantized before the engine has the files it needs.
+	ModelDirs map[string]string
+	quant     quant.Runner
+
+	jobMu   sync.Mutex
+	lastJob string // the latest picture job, to tell whether one is running
+
+	mu     sync.RWMutex // guards Engine, Client and Reason, which change when a downloaded build starts
+	down   sdcpp.Downloader
+	hwOnce sync.Once
+	hw     hardware.Info
+}
+
+// EngineInfo is what the UI needs to offer the sd-server download.
+type EngineInfo struct {
+	Build     string         `json:"build"`
+	Title     string         `json:"title"`
+	Page      string         `json:"page"`
+	Size      int64          `json:"size"`
+	Installed bool           `json:"installed"`
+	Published bool           `json:"published"`
+	GPU       *hardware.GPU  `json:"gpu,omitempty"`
+	Download  sdcpp.Progress `json:"download"`
+}
+
+// startDownload fetches the pending build and then starts the engine.
+func (s *Server) startDownload(w http.ResponseWriter) {
+	s.mu.RLock()
+	b, pending := s.Build, s.Pending
+	s.mu.RUnlock()
+	if b == nil || pending == nil {
+		httpError(w, http.StatusConflict, errors.New("nothing to download"))
+		return
+	}
+	if sdcpp.Installed(s.SdcppDir, *b) {
+		httpError(w, http.StatusConflict, errors.New("already installed"))
+		return
+	}
+	if !s.down.Begin(b.Size()) {
+		httpError(w, http.StatusConflict, errors.New("a download is running"))
+		return
+	}
+	go func() {
+		if err := s.down.Fetch(context.Background(), s.SdcppDir, *b); err != nil {
+			fmt.Fprintln(os.Stderr, "download failed:", err)
+			return
+		}
+		fmt.Printf("installed %s into %s\n", b.Name, s.SdcppDir)
+		s.mu.RLock()
+		reason := s.Reason
+		s.mu.RUnlock()
+		if strings.HasPrefix(reason, "files not found") {
+			return // the models are still missing: the engine starts on the next start of FrugalSDCPP
+		}
+		e, err := engine.Start(*pending)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err != nil {
+			s.Reason = err.Error()
+			return
+		}
+		s.Engine, s.Client, s.Reason, s.Pending = e, sdclient.New(e.BaseURL()), "", nil
+	}()
+	writeJSON(w, map[string]string{"state": "downloading"})
+}
+
+// CurrentEngine is the running engine or nil.
+func (s *Server) CurrentEngine() *engine.Engine {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Engine
+}
+
+// GenerateRequest is what the UI sends for one picture.
+type GenerateRequest struct {
+	Mode      string  `json:"mode"`
+	Prompt    string  `json:"prompt"`
+	Negative  string  `json:"negative"`
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	Seed      int64   `json:"seed"`
+	Steps     int     `json:"steps"`
+	CFG       float64 `json:"cfg"`
+	Guidance  float64 `json:"guidance"` // distilled guidance (FLUX.1 Kontext 2.5); 0 = sd-server's default
+	Sampler   string  `json:"sampler"`
+	Scheduler string  `json:"scheduler"`
+	Preview   bool    `json:"preview"`
+	// LoRAs by file name inside lora_dir; sd-server applies them (it does not read <lora:...> in the prompt).
+	LoRAs []sdclient.LoRA `json:"loras"`
+	// IMG2IMG and Inpaint: the input picture as a data: URL (already at width x height) and the strength (0..1].
+	InitImage string  `json:"init_image"`
+	Strength  float64 `json:"strength"`
+	// Inpaint: the mask at the same size, white where the picture is redrawn.
+	MaskImage string `json:"mask_image"`
+	// Edit: reference pictures (data: URLs at width x height); the model draws from them and the prompt.
+	RefImages []string `json:"ref_images"`
+	// ControlNet: the hint picture (canny edges or a ready map) at width x height and its strength.
+	ControlImage    string  `json:"control_image"`
+	ControlStrength float64 `json:"control_strength"`
+}
+
+// JobView is the UI's view of a job.
+type JobView struct {
+	ID       string   `json:"id"`
+	Status   string   `json:"status"`
+	Queue    int      `json:"queue_position"`
+	Stage    string   `json:"stage,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Step     int      `json:"step,omitempty"`
+	Steps    int      `json:"steps,omitempty"`
+	Preview  string   `json:"preview,omitempty"` // data: URL of the latest preview frame
+	Images   []string `json:"images,omitempty"`  // data: URLs of the finished pictures
+	Seconds  float64  `json:"seconds,omitempty"` // generation time without the queue
+	Error    string   `json:"error,omitempty"`
+	ElapsedS float64  `json:"elapsed,omitempty"`
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/")
+	if path == "sdcpp/download" && r.Method == http.MethodPost {
+		s.startDownload(w)
+		return
+	}
+	if strings.HasPrefix(path, "quant/") {
+		s.quantAPI(w, r, strings.TrimPrefix(path, "quant/"))
+		return
+	}
+	if path == "engine/cpu" && r.Method == http.MethodPost {
+		s.toCPU(w)
+		return
+	}
+	if path == "engine" && r.Method == http.MethodPost && s.CurrentEngine() == nil {
+		s.startWithFiles(w, r)
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch {
+	case path == "status" && r.Method == http.MethodGet:
+		s.status(w)
+	case path == "generate" && r.Method == http.MethodPost:
+		s.generate(w, r)
+	case path == "models" && r.Method == http.MethodGet:
+		s.models(w)
+	case path == "save" && r.Method == http.MethodPost:
+		s.save(w, r)
+	case path == "engine" && r.Method == http.MethodPost:
+		s.switchFiles(w, r)
+	case strings.HasPrefix(path, "jobs/"):
+		rest := strings.TrimPrefix(path, "jobs/")
+		if id, ok := strings.CutSuffix(rest, "/cancel"); ok && r.Method == http.MethodPost {
+			s.cancel(w, id)
+		} else if r.Method == http.MethodGet && !strings.Contains(rest, "/") {
+			s.job(w, rest)
+		} else {
+			httpError(w, http.StatusNotFound, errors.New("not found"))
+		}
+	default:
+		httpError(w, http.StatusNotFound, errors.New("not found"))
+	}
+}
+
+// statusView is the engine state plus the PC it runs on and where pictures are saved.
+type statusView struct {
+	engine.State
+	Hardware  hardware.Info `json:"hardware"`
+	OutputDir string        `json:"output_dir,omitempty"`
+	Sdcpp     *EngineInfo   `json:"sdcpp,omitempty"`
+	Version   string        `json:"version"`
+}
+
+func (s *Server) status(w http.ResponseWriter) {
+	s.hwOnce.Do(func() {
+		if s.Hardware != nil {
+			s.hw = *s.Hardware
+		} else {
+			s.hw = hardware.Detect()
+		}
+	})
+	v := statusView{Hardware: s.hw, Version: version.Version}
+	if s.Engine == nil {
+		v.State = engine.State{Status: "off", Error: s.Reason}
+	} else {
+		v.State = s.Engine.State()
+	}
+	if s.Saver != nil {
+		v.OutputDir = s.Saver.Dir
+	}
+	if s.Build != nil {
+		v.Sdcpp = &EngineInfo{Build: s.Build.Name, Title: s.Build.Title, Page: s.Build.Page, Size: s.Build.Size(),
+			Installed: sdcpp.Installed(s.SdcppDir, *s.Build), Published: s.Build.Published(), GPU: s.GPU,
+			Download: s.down.Progress()}
+	}
+	writeJSON(w, v)
+}
+
+// SaveRequest is a finished picture from the UI: the UI saves what it shows, because for Inpaint and Outpaint
+// it puts the original pixels back after sd-server's job.
+type SaveRequest struct {
+	Image      string `json:"image"`      // data: URL of a PNG
+	Parameters string `json:"parameters"` // the text stored in the PNG
+	Mode       string `json:"mode"`
+	Seed       int64  `json:"seed"`
+}
+
+func (s *Server) save(w http.ResponseWriter, r *http.Request) {
+	if s.Saver == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("no output folder"))
+		return
+	}
+	var req SaveRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&req); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	png, err := base64.StdEncoding.DecodeString(stripDataURL(req.Image))
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	path, err := s.Saver.Save(png, req.Parameters, req.Mode, req.Seed, time.Now())
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, map[string]string{"path": path})
+}
+
+// models lists the model files found in each folder, so the UI knows what is installed.
+func (s *Server) models(w http.ResponseWriter) {
+	if s.Engine == nil {
+		if s.ModelDirs == nil {
+			httpError(w, http.StatusServiceUnavailable, errors.New("no engine"))
+			return
+		}
+		writeJSON(w, engine.ListModels(s.ModelDirs)) // the UI shows what is there before the engine runs
+		return
+	}
+	writeJSON(w, s.Engine.Models())
+}
+
+// toCPU restarts the engine on the processor build with the same files, after the graphics card build failed
+// (rule 1: any hardware gets a picture; home, 2026-12-19: Anima's VAE crashes Vulkan on the GT 1030). The CPU
+// build comes with FrugalSDCPP, so nothing is downloaded. It lasts until FrugalSDCPP is started again.
+func (s *Server) toCPU(w http.ResponseWriter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Engine == nil || s.Build == nil {
+		httpError(w, http.StatusConflict, errors.New("no engine build to replace"))
+		return
+	}
+	cpu := sdcpp.Builds["cpu"]
+	if s.Build.Name == cpu.Name {
+		httpError(w, http.StatusConflict, errors.New("the engine already runs on the processor"))
+		return
+	}
+	if !sdcpp.Installed(s.SdcppDir, cpu) {
+		httpError(w, http.StatusConflict, errors.New("the processor build is not in "+s.SdcppDir))
+		return
+	}
+	cfg := s.Engine.Config()
+	cfg.Server, cfg.Offload = sdcpp.Server(s.SdcppDir, cpu), false
+	s.Engine.Stop()
+	e, err := engine.Start(cfg)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fmt.Printf("engine: the %s build failed; sd-server restarted on the processor build at %s\n", s.Build.Name, e.BaseURL())
+	s.Engine, s.Client, s.Build, s.GPU = e, sdclient.New(e.BaseURL()), &cpu, nil
+	writeJSON(w, map[string]any{"restarted": true, "state": e.State()})
+}
+
+// startWithFiles starts the engine that is off because config.json names files that are not in the folders,
+// with the files the UI picked instead (home, 2026-12-19: one int4 file left the engine off for good).
+func (s *Server) startWithFiles(w http.ResponseWriter, r *http.Request) {
+	var f engine.Files
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&f); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.mu.Lock()
+	if e := s.Engine; e != nil { // started meanwhile
+		s.mu.Unlock()
+		restarted, err := e.Switch(f)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, map[string]any{"restarted": restarted, "state": e.State()})
+		return
+	}
+	defer s.mu.Unlock()
+	if s.Pending == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off: "+s.Reason))
+		return
+	}
+	if s.Build != nil && !sdcpp.Installed(s.SdcppDir, *s.Build) {
+		httpError(w, http.StatusConflict, errors.New("the engine for this PC is not downloaded yet"))
+		return
+	}
+	cfg, err := s.Pending.WithFiles(f, s.Pending.TAE)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	e, err := engine.Start(cfg)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fmt.Printf("engine: sd-server starting at %s with the files picked in the UI\n", e.BaseURL())
+	s.Engine, s.Client, s.Reason, s.Pending = e, sdclient.New(e.BaseURL()), "", nil
+	writeJSON(w, map[string]any{"restarted": true, "state": e.State()})
+}
+
+// switchFiles restarts sd-server with the files the UI picked; the UI then waits for status "ready".
+func (s *Server) switchFiles(w http.ResponseWriter, r *http.Request) {
+	if s.Engine == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("no engine"))
+		return
+	}
+	var f engine.Files
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&f); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	restarted, err := s.Engine.Switch(f)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, map[string]any{"restarted": restarted, "state": s.Engine.State()})
+}
+
+func (s *Server) ready(w http.ResponseWriter) bool {
+	if s.Engine == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off: "+s.Reason))
+		return false
+	}
+	if st := s.Engine.State(); st.Status != "ready" {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is "+st.Status+" "+st.Error))
+		return false
+	}
+	return true
+}
+
+func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
+	if !s.ready(w) {
+		return
+	}
+	var g GenerateRequest
+	// Pictures come as data: URLs, so allow a few large ones.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&g); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	if g.Mode != "controlnet" {
+		g.ControlImage, g.ControlStrength = "", 0
+	}
+	if g.Mode != "edit" {
+		g.RefImages = nil
+	}
+	switch g.Mode {
+	case "", "create":
+		g.InitImage, g.Strength, g.MaskImage = "", 0, ""
+	case "img2img", "inpaint", "outpaint":
+		if g.InitImage == "" || g.Strength <= 0 || g.Strength > 1 {
+			httpError(w, http.StatusBadRequest, errors.New("this mode needs an input picture and a strength between 0 and 1"))
+			return
+		}
+		if g.Mode != "img2img" && g.MaskImage == "" {
+			httpError(w, http.StatusBadRequest, errors.New("Inpaint and Outpaint need a mask"))
+			return
+		}
+		if g.Mode == "img2img" {
+			g.MaskImage = ""
+		}
+	case "edit":
+		// A Create job with reference pictures (FLUX.2 klein reads them as extra tokens).
+		g.InitImage, g.Strength, g.MaskImage = "", 0, ""
+		if len(g.RefImages) < 1 || len(g.RefImages) > 4 {
+			httpError(w, http.StatusBadRequest, errors.New("Edit needs one to four reference pictures"))
+			return
+		}
+	case "controlnet":
+		// A Create job with a control image; the hint is made by the UI.
+		g.InitImage, g.Strength, g.MaskImage = "", 0, ""
+		if !s.Engine.State().Control {
+			httpError(w, http.StatusBadRequest, errors.New("no ControlNet file in config.json (engine.control_net)"))
+			return
+		}
+		if g.ControlImage == "" || g.ControlStrength <= 0 || g.ControlStrength > 2 {
+			httpError(w, http.StatusBadRequest, errors.New("ControlNet needs a control picture and a strength between 0 and 2"))
+			return
+		}
+	default:
+		httpError(w, http.StatusBadRequest, errors.New("the "+g.Mode+" mode does not work through the engine yet"))
+		return
+	}
+	if g.Width < 64 || g.Height < 64 || g.Width > 4096 || g.Height > 4096 || g.Steps < 1 || g.Steps > 200 {
+		httpError(w, http.StatusBadRequest, errors.New("size or steps out of range"))
+		return
+	}
+	if g.CFG <= 0 {
+		g.CFG = 1
+	}
+	st := s.Engine.State()
+	req := &sdclient.ImageRequest{
+		Prompt: g.Prompt, NegativePrompt: g.Negative, Width: g.Width, Height: g.Height, Seed: g.Seed, BatchCount: 1,
+		SampleParams: sdclient.SampleParams{Scheduler: g.Scheduler, SampleMethod: g.Sampler, SampleSteps: g.Steps,
+			Guidance: sdclient.Guidance{TxtCfg: g.CFG, DistilledGuidance: g.Guidance}},
+		VAETilingParams: sdclient.Tiling{Enabled: st.Tiling},
+		OutputFormat:    "png",
+		LoRA:            g.LoRAs,
+		InitImage:       stripDataURL(g.InitImage),
+		Strength:        keepInput(g.Strength, g.Steps),
+		MaskImage:       stripDataURL(g.MaskImage),
+		ControlImage:    stripDataURL(g.ControlImage),
+		ControlStrength: g.ControlStrength,
+	}
+	for _, ref := range g.RefImages {
+		req.RefImages = append(req.RefImages, stripDataURL(ref))
+	}
+	if g.Preview {
+		req.Preview, req.PreviewInterval = st.Preview, 1
+	}
+	if s.quant.Busy() {
+		httpError(w, http.StatusConflict, errors.New("a quantization job is running; generate when it is done"))
+		return
+	}
+	id, err := s.Client.SubmitImage(req)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	s.jobMu.Lock()
+	s.lastJob = id
+	s.jobMu.Unlock()
+	writeJSON(w, map[string]string{"id": id})
+}
+
+// generating reports whether the latest picture job is still queued or running.
+func (s *Server) generating() bool {
+	s.jobMu.Lock()
+	id := s.lastJob
+	s.jobMu.Unlock()
+	if id == "" || s.Client == nil {
+		return false
+	}
+	j, err := s.Client.Job(id)
+	return err == nil && !j.Done()
+}
+
+func (s *Server) job(w http.ResponseWriter, id string) {
+	if s.Engine == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off"))
+		return
+	}
+	j, err := s.Client.Job(id)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	v := JobView{ID: j.ID, Status: j.Status, Queue: j.QueuePosition}
+	if p := j.Progress; p != nil {
+		v.Stage, v.Detail, v.ElapsedS = p.Stage, p.Detail, float64(p.ElapsedMs)/1000
+		if p.Unit == "steps" && p.Completed != nil && p.Total != nil {
+			v.Step, v.Steps = *p.Completed, *p.Total
+		}
+	}
+	if j.Preview != nil && j.Preview.B64 != "" && !j.Done() {
+		v.Preview = "data:image/png;base64," + j.Preview.B64
+	}
+	if j.Result != nil {
+		mime := "image/" + strings.ReplaceAll(j.Result.OutputFormat, "jpg", "jpeg")
+		if j.Result.OutputFormat == "" {
+			mime = "image/png"
+		}
+		for _, im := range j.Result.Images {
+			v.Images = append(v.Images, "data:"+mime+";base64,"+im.B64)
+		}
+	}
+	if j.Started != nil && j.Completed != nil {
+		v.Seconds = float64(*j.Completed-*j.Started) / 1000
+	}
+	if len(j.Error) > 0 && string(j.Error) != "null" {
+		var e struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(j.Error, &e) == nil && e.Message != "" {
+			v.Error = e.Message
+		} else {
+			v.Error = string(j.Error)
+		}
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) cancel(w http.ResponseWriter, id string) {
+	if s.Engine == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off"))
+		return
+	}
+	if err := s.Client.Cancel(id); err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// keepInput returns the strength to send so that a starting picture always counts. sd.cpp runs
+// min(floor(steps x strength) + 1, steps) of the steps (src/api/templates/image_helpers.dgl); when that is all of
+// them the first sigma is pure noise and the picture is lost: FLUX.2 klein at 4 steps and 0.75 drew a new scene
+// (home, K5), so did Z-Image at 8 steps and 0.9 (home, T1). Below 1 we keep at most steps - 1 of them.
+func keepInput(strength float64, steps int) float64 {
+	if strength >= 1 || steps < 2 || int(float64(steps)*strength+1e-9)+1 < steps {
+		return strength
+	}
+	return (float64(steps) - 1.5) / float64(steps) // floor(steps x this) + 1 = steps - 1
+}
+
+// stripDataURL turns "data:image/png;base64,AAAA" into "AAAA", which is what sd-server takes.
+func stripDataURL(s string) string {
+	if i := strings.Index(s, ";base64,"); i >= 0 && strings.HasPrefix(s, "data:") {
+		return s[i+len(";base64,"):]
+	}
+	return s
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func httpError(w http.ResponseWriter, code int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+// quantAPI serves the Quantization tab:
+//
+//	GET  /api/quant/files    the model files the converter can read
+//	POST /api/quant/convert  {source: {kind, name}, output, mode, group, exclude, compare_after}
+//	POST /api/quant/compare  {a: {kind, name}, b: {kind, name}}
+//	GET  /api/quant/job      the current job
+//	POST /api/quant/cancel   stop it after the current layer
+//
+// A job and a generation do not run at the same time: both need every processor core.
+func (s *Server) quantAPI(w http.ResponseWriter, r *http.Request, path string) {
+	if s.ModelDirs == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("no model folders: config.json has no engine settings"))
+		return
+	}
+	type fileRef struct{ Kind, Name string }
+	resolve := func(f fileRef) (string, error) {
+		dir, ok := s.ModelDirs[f.Kind]
+		if !ok || f.Name == "" || f.Name != filepath.Base(f.Name) || f.Name == "." || f.Name == ".." {
+			return "", fmt.Errorf("bad file %s/%s", f.Kind, f.Name)
+		}
+		p := filepath.Join(dir, f.Name)
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("%s is not in %s", f.Name, dir)
+		}
+		return p, nil
+	}
+	busy := func() bool { return s.CurrentEngine() != nil && s.generating() }
+	switch {
+	case path == "files" && r.Method == http.MethodGet:
+		writeJSON(w, quant.List(s.ModelDirs))
+	case path == "job" && r.Method == http.MethodGet:
+		writeJSON(w, s.quant.Current())
+	case path == "cancel" && r.Method == http.MethodPost:
+		s.quant.Cancel()
+		writeJSON(w, map[string]string{"state": "canceling"})
+	case path == "convert" && r.Method == http.MethodPost:
+		var req struct {
+			Source fileRef `json:"source"`
+			quant.ConvertRequest
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		src, err := resolve(req.Source)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		if busy() {
+			httpError(w, http.StatusConflict, errors.New("a picture is being made; convert when it is done"))
+			return
+		}
+		req.ConvertRequest.Source = src
+		if err := s.quant.Convert(req.ConvertRequest); err != nil {
+			httpError(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, map[string]string{"state": "running"})
+	case path == "compare" && r.Method == http.MethodPost:
+		var req struct{ A, B fileRef }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		a, err := resolve(req.A)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		b, err := resolve(req.B)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		if busy() {
+			httpError(w, http.StatusConflict, errors.New("a picture is being made; compare when it is done"))
+			return
+		}
+		if err := s.quant.Compare(a, b); err != nil {
+			httpError(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, map[string]string{"state": "running"})
+	default:
+		httpError(w, http.StatusNotFound, errors.New("not found"))
+	}
+}

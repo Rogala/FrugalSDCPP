@@ -1,0 +1,621 @@
+diff --git a/docs/models/anima.md b/docs/models/anima.md
+index d11d51a..ddc209a 100644
+--- a/docs/models/anima.md
++++ b/docs/models/anima.md
+@@ -99,3 +99,23 @@ CLI examples use the [shared path and shell conventions](README.md#example-conve
+ ```
+ 
+ <img alt="anima image example" src="../../assets/anima/example.png" />
++
++## ControlNet-LLLite
++
++Anima takes [ControlNet-LLLite](https://huggingface.co/kohya-ss/Anima-LLLite) files (also repackaged in
++[Comfy-Org/Anima-LLLite](https://huggingface.co/Comfy-Org/Anima-LLLite)) through `--control-net`. Depth, lineart,
++pose, scribble and any-test files work; the inpainting files (4 input channels) and files with ASPP are not supported.
++The control image is the ready map (white lines on black for lineart, an OpenPose skeleton for pose, …); its sides must
++be divisible by 16. `--control-strength` scales the LLLite output (1.0 is the trained strength); `--control-type` is
++ignored.
++
++```sh
++./bin/sd-cli \
++  --diffusion-model ../models/diffusion_models/anima-turbo-v1.2.safetensors \
++  --vae ../models/vae/qwen_image_vae.safetensors \
++  --llm ../models/text_encoders/qwen_3_06b_base.safetensors \
++  --control-net ../models/controlnet/anima-lllite-pose-1.safetensors \
++  --control-image pose.png --control-strength 1.0 \
++  -p "masterpiece, best quality, 1girl, solo, red dress, dancing, park" \
++  --steps 8 --cfg-scale 1.0 -W 512 -H 512
++```
+diff --git a/src/dgl/models/control.cpp b/src/dgl/models/control.cpp
+index 50ec963..04e7e3a 100644
+--- a/src/dgl/models/control.cpp
++++ b/src/dgl/models/control.cpp
+@@ -5,6 +5,7 @@
+ #include "dgl/models/component_sources.h"
+ #include "dgl/models/dit.h"
+ #include "model/diffusion/control.hpp"
++#include "model/diffusion/anima.hpp"
+ #include "model/diffusion/z_image.hpp"
+ 
+ namespace sd::dgl::models {
+@@ -30,6 +31,15 @@ namespace sd::dgl::models {
+             runtime_.configure_runner(*z_image_control_);
+             return runtime_.register_runner_params(runtime_.component, z_image_control_);
+         }
++        if (sd_version_is_anima(version())) {
++            if (!Anima::LLLiteNet::has_weights(weights))
++                throw std::runtime_error("Anima takes ControlNet-LLLite weights only");
++            anima_lllite_ = std::make_shared<Anima::LLLiteRunner>(runtime_.backend_for(), weights, model_weights);
++            anima_lllite_->set_scale_overrides(runtime_.params.linear_scale,
++                                               runtime_.params.attn_scale);
++            runtime_.configure_runner(*anima_lllite_);
++            return runtime_.register_runner_params(runtime_.component, anima_lllite_);
++        }
+         if (!sd_version_is_unet(version()) || ZImage::ControlNet::has_weights(weights))
+             throw std::runtime_error("ControlNet weights do not match the requested family");
+         if (!component_builders::build_control_net_runner(runtime_.model_build_context(), control_net) || !control_net) {
+@@ -42,6 +52,13 @@ namespace sd::dgl::models {
+     void ControlNet::validate_hint(const Tensor<float>& hint, sd_control_type_t type) const {
+         if (type == SD_CONTROL_TYPE_COUNT)
+             throw std::runtime_error("invalid ControlNet type");
++        if (anima_lllite_) {
++            if (hint.empty() || hint.dim() != 4 || hint.shape()[2] != 3 || hint.shape()[3] != 1)
++                throw std::runtime_error("Anima ControlNet-LLLite expects one RGB image in [width, height, channels, batch] order");
++            if (hint.shape()[0] % 16 != 0 || hint.shape()[1] % 16 != 0)
++                throw std::runtime_error("Anima ControlNet-LLLite needs image sides divisible by 16");
++            return;
++        }
+         const auto channels = z_image_control_ ? ZImage::CONTROL_IN_CHANNELS : 3;
+         if (hint.empty() || hint.dim() != 4 || hint.shape()[2] != channels)
+             throw std::runtime_error(z_image_control_ ? "Z-Image ControlNet expects a 33-channel latent"
+@@ -57,6 +74,14 @@ namespace sd::dgl::models {
+     void ControlNet::validate_target(const DiT& target) const {
+         if (target.version() != version())
+             throw std::runtime_error("ControlNet family differs from the diffusion model");
++        if (anima_lllite_) {
++            const auto* model = dynamic_cast<const Anima::AnimaRunner*>(target.diffusion_model.get());
++            if (!model || model->config.num_layers != anima_lllite_->model.config.num_layers ||
++                model->config.hidden_size != anima_lllite_->model.config.model_dim)
++                throw std::runtime_error("Anima ControlNet-LLLite does not fit the diffusion model");
++            if (anima_lllite_->compute_backend() != model->compute_backend())
++                throw std::runtime_error("Anima ControlNet-LLLite and DiT require the same compute backend");
++        }
+         if (z_image_control_) {
+             const auto* model = dynamic_cast<const ZImage::ZImageRunner*>(target.diffusion_model.get());
+             if (!model || !z_image_control_->model.compatible(model->config))
+@@ -105,4 +130,11 @@ namespace sd::dgl::models {
+         return {z_image_control_.get(), binding.hint.get(), binding.strength};
+     }
+ 
++    AnimaLLLiteInput ControlNet::anima_input(const ControlBinding& binding, const Tensor<float>& input) const {
++        const auto& shape = binding.hint->shape();
++        if (input.dim() < 2 || shape[0] != input.shape()[0] * 8 || shape[1] != input.shape()[1] * 8)
++            throw std::runtime_error("Anima ControlNet-LLLite image size does not match the diffusion latent");
++        return {anima_lllite_.get(), binding.hint.get(), binding.strength};
++    }
++
+ }  // namespace sd::dgl::models
+diff --git a/src/dgl/models/control.h b/src/dgl/models/control.h
+index e6d1a9e..0c7f756 100644
+--- a/src/dgl/models/control.h
++++ b/src/dgl/models/control.h
+@@ -8,9 +8,13 @@
+ 
+ struct SDCondition;
+ struct ZImageControlInput;
++struct AnimaLLLiteInput;
+ namespace ZImage {
+     struct ControlNetRunner;
+ }
++namespace Anima {
++    struct LLLiteRunner;
++}
+ 
+ namespace sd::dgl::models {
+     class ControlNet;
+@@ -41,6 +45,7 @@ namespace sd::dgl::models {
+ 
+         std::shared_ptr<::ControlNet> control_net;
+         std::shared_ptr<ZImage::ControlNetRunner> z_image_control_;
++        std::shared_ptr<Anima::LLLiteRunner> anima_lllite_;
+ 
+         bool build_variant(const Model& base, ModelLoader loader) override;
+         bool build_runners();
+@@ -56,6 +61,7 @@ namespace sd::dgl::models {
+         void apply_circular_axes(bool x, bool y);
+         std::vector<Tensor<float>> compute_sample_controls(const ControlBinding& binding, const Tensor<float>& input, const Tensor<float>& timesteps, const SDCondition& condition);
+         ZImageControlInput z_image_input(const ControlBinding& binding, const Tensor<float>& input) const;
++        AnimaLLLiteInput anima_input(const ControlBinding& binding, const Tensor<float>& input) const;
+     };
+ }
+ 
+diff --git a/src/dgl/models/dit.cpp b/src/dgl/models/dit.cpp
+index 670a36b..974a080 100644
+--- a/src/dgl/models/dit.cpp
++++ b/src/dgl/models/dit.cpp
+@@ -375,6 +375,7 @@ namespace sd::dgl::models {
+         params.force_ref_timestep_zero = options.force_ref_timestep_zero;
+         UNetControls unet_controls;
+         std::vector<ZImageControlInput> z_image_controls;
++        std::vector<AnimaLLLiteInput> anima_controls;
+         if (sd_version_is_unet(version())) {
+             if (step.compute_controls)
+                 unet_controls = step.compute_controls(input, timesteps, condition);
+@@ -389,7 +390,10 @@ namespace sd::dgl::models {
+         } else if (version() == VERSION_QWEN_IMAGE_2_1) {
+             params.extra = QwenImage21DiffusionExtra{&condition.c_token_types, step.qwen_prefix_id};
+         } else if (sd_version_is_anima(version())) {
+-            params.extra = AnimaDiffusionExtra{present(condition.c_t5_ids), present(condition.c_t5_weights)};
++            for (const auto* binding : step.controls)
++                anima_controls.push_back(binding->model->anima_input(*binding, input));
++            params.extra = AnimaDiffusionExtra{present(condition.c_t5_ids), present(condition.c_t5_weights),
++                                               anima_controls.empty() ? nullptr : &anima_controls};
+         } else if (sd_version_is_wan(version())) {
+             params.extra = WanDiffusionExtra{present(options.vace_context), options.vace_strength, present(options.audio_embedding)};
+         } else if (sd_version_is_hunyuan_video(version())) {
+diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
+index 2dcee9f..686589f 100644
+--- a/src/dgl/models/model_runtime.cpp
++++ b/src/dgl/models/model_runtime.cpp
+@@ -18,6 +18,7 @@
+ #include "model/adapter/pmid.hpp"
+ #include "model/adapter/pulid.hpp"
+ #include "model/audio/wav2vec2.hpp"
++#include "model/diffusion/anima_lllite.hpp"
+ #include "model/diffusion/animatediff.hpp"
+ #include "model/diffusion/control.hpp"
+ #include "model/diffusion/z_image.hpp"
+@@ -526,6 +527,7 @@ namespace sd::dgl::models {
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<::VAE>&, size_t*);
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<::ControlNet>&, size_t*);
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<ZImage::ControlNetRunner>&, size_t*);
++    template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<Anima::LLLiteRunner>&, size_t*);
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<PhotoMakerIDEncoder>&, size_t*);
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<PuLIDRunner>&, size_t*);
+     template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<::AnimateDiff::MotionRunner>&, size_t*);
+diff --git a/src/model/diffusion/anima.hpp b/src/model/diffusion/anima.hpp
+index 8ec5075..8d6e696 100644
+--- a/src/model/diffusion/anima.hpp
++++ b/src/model/diffusion/anima.hpp
+@@ -11,6 +11,7 @@
+ 
+ #include "model/common/block.hpp"
+ #include "model/common/rope.hpp"
++#include "model/diffusion/anima_lllite.hpp"
+ #include "model/diffusion/flux.hpp"
+ #include "model/diffusion/model.hpp"
+ 
+@@ -201,7 +202,10 @@ namespace Anima {
+                              ggml_tensor* hidden_states,
+                              ggml_tensor* encoder_hidden_states = nullptr,
+                              ggml_tensor* pe_q                  = nullptr,
+-                             ggml_tensor* pe_k                  = nullptr) {
++                             ggml_tensor* pe_k                  = nullptr,
++                             ggml_tensor* q_input               = nullptr,
++                             ggml_tensor* k_input               = nullptr,
++                             ggml_tensor* v_input               = nullptr) {
+             if (encoder_hidden_states == nullptr) {
+                 encoder_hidden_states = hidden_states;
+             }
+@@ -213,9 +217,9 @@ namespace Anima {
+             auto k_norm   = std::dynamic_pointer_cast<RMSNorm>(blocks["k_norm"]);
+             auto out_proj = std::dynamic_pointer_cast<Linear>(blocks[out_proj_name]);
+ 
+-            auto q = q_proj->forward(ctx, hidden_states);
+-            auto k = k_proj->forward(ctx, encoder_hidden_states);
+-            auto v = v_proj->forward(ctx, encoder_hidden_states);
++            auto q = q_proj->forward(ctx, q_input ? q_input : hidden_states);
++            auto k = k_proj->forward(ctx, k_input ? k_input : encoder_hidden_states);
++            auto v = v_proj->forward(ctx, v_input ? v_input : encoder_hidden_states);
+ 
+             int64_t N   = q->ne[2];
+             int64_t L_q = q->ne[1];
+@@ -408,7 +412,9 @@ namespace Anima {
+                              ggml_tensor* encoder_hidden_states,
+                              ggml_tensor* embedded_timestep,
+                              ggml_tensor* temb,
+-                             ggml_tensor* image_pe) {
++                             ggml_tensor* image_pe,
++                             int layer                                     = -1,
++                             const std::vector<LLLiteGraphControl>* lllite = nullptr) {
+             auto norm1 = std::dynamic_pointer_cast<AdaLayerNormZero>(blocks["adaln_modulation_self_attn"]);
+             auto attn1 = std::dynamic_pointer_cast<AnimaAttention>(blocks["self_attn"]);
+             auto norm2 = std::dynamic_pointer_cast<AdaLayerNormZero>(blocks["adaln_modulation_cross_attn"]);
+@@ -417,7 +423,20 @@ namespace Anima {
+             auto mlp   = std::dynamic_pointer_cast<AnimaMLP>(blocks["mlp"]);
+ 
+             auto [normed1, gate1] = norm1->forward(ctx, hidden_states, embedded_timestep, temb);
+-            auto h                = attn1->forward(ctx, normed1, nullptr, image_pe, image_pe);
++            ggml_tensor* qkv_in[3] = {nullptr, nullptr, nullptr};
++            if (lllite != nullptr) {
++                static const char* projections[3] = {"q", "k", "v"};
++                for (const auto& control : *lllite) {
++                    auto control_ctx = *ctx;
++                    control.runner->configure_branch(control_ctx);
++                    for (int p = 0; p < 3; p++) {
++                        auto delta = control.model->perturb(&control_ctx, layer, projections[p], normed1, control.cond, control.strength);
++                        if (delta != nullptr)
++                            qkv_in[p] = ggml_add(ctx->ggml_ctx, qkv_in[p] ? qkv_in[p] : normed1, delta);
++                    }
++                }
++            }
++            auto h = attn1->forward(ctx, normed1, nullptr, image_pe, image_pe, qkv_in[0], qkv_in[1], qkv_in[2]);
+             hidden_states         = ggml_add(ctx->ggml_ctx, hidden_states, apply_gate(ctx->ggml_ctx, h, gate1));
+ 
+             auto [normed2, gate2] = norm2->forward(ctx, hidden_states, embedded_timestep, temb);
+@@ -488,7 +507,8 @@ namespace Anima {
+                              ggml_tensor* t5_weights               = nullptr,
+                              ggml_tensor* adapter_q_pe             = nullptr,
+                              ggml_tensor* adapter_k_pe             = nullptr,
+-                             std::vector<ggml_tensor*> ref_latents = {}) {
++                             std::vector<ggml_tensor*> ref_latents = {},
++                             std::vector<LLLiteGraphControl> lllite = {}) {
+             GGML_ASSERT(x->ne[3] == 1);
+ 
+             auto x_embedder       = std::dynamic_pointer_cast<XEmbedder>(blocks["x_embedder"]);
+@@ -547,9 +567,15 @@ namespace Anima {
+             sd::ggml_graph_cut::mark_graph_cut(temb, "anima.prelude", "temb");
+             sd::ggml_graph_cut::mark_graph_cut(encoder_hidden_states, "anima.prelude", "context");
+ 
++            // The LLLite embedding has one row per image token; reference tokens get no control.
++            for (auto& control : lllite) {
++                if (control.cond->ne[1] != img_len || ref_latents.size() > 0)
++                    throw std::runtime_error("Anima ControlNet-LLLite needs an image with sides divisible by 16 and no reference images");
++            }
+             for (int i = 0; i < config.num_layers; i++) {
+                 auto block = std::dynamic_pointer_cast<TransformerBlock>(blocks["blocks." + std::to_string(i)]);
+-                x          = block->forward(ctx, x, encoder_hidden_states, embedded_timestep, temb, image_pe);
++                x          = block->forward(ctx, x, encoder_hidden_states, embedded_timestep, temb, image_pe,
++                                            i, lllite.empty() ? nullptr : &lllite);
+                 sd::ggml_graph_cut::mark_graph_cut(x, "anima.blocks." + std::to_string(i), "x");
+             }
+             x = ggml_ext_slice(ctx, x, 1, 0, img_len);
+@@ -583,6 +609,8 @@ namespace Anima {
+             return "anima";
+         }
+ 
++        ggml_backend_t compute_backend() const { return runtime_backend; }
++
+         void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors, const std::string& prefix) override {
+             net.get_param_tensors(tensors, prefix + ".net");
+         }
+@@ -641,7 +669,8 @@ namespace Anima {
+                                  const sd::Tensor<float>& context_tensor                  = {},
+                                  const sd::Tensor<int32_t>& t5_ids_tensor                 = {},
+                                  const sd::Tensor<float>& t5_weights_tensor               = {},
+-                                 const std::vector<sd::Tensor<float>>& ref_latents_tensor = {}) {
++                                 const std::vector<sd::Tensor<float>>& ref_latents_tensor = {},
++                                 const std::vector<AnimaLLLiteInput>* lllite_inputs       = nullptr) {
+             ggml_tensor* x          = make_input(x_tensor);
+             ggml_tensor* timesteps  = make_input(timesteps_tensor);
+             ggml_tensor* context    = make_optional_input(context_tensor);
+@@ -653,7 +682,11 @@ namespace Anima {
+                 ref_latents.push_back(make_input(ref_latent_tensor));
+             }
+             GGML_ASSERT(x->ne[3] == 1);
+-            ggml_cgraph* gf = new_graph_custom(ANIMA_GRAPH_SIZE);
++            size_t graph_size = ANIMA_GRAPH_SIZE;
++            if (lllite_inputs != nullptr)
++                for (const auto& input : *lllite_inputs)
++                    graph_size += ANIMA_GRAPH_SIZE / 4 + input.runner->extra_graph_size();
++            ggml_cgraph* gf = new_graph_custom(graph_size);
+ 
+             int64_t pad_h = (config.patch_size - x->ne[1] % config.patch_size) % config.patch_size;
+             int64_t pad_w = (config.patch_size - x->ne[0] % config.patch_size) % config.patch_size;
+@@ -697,6 +730,17 @@ namespace Anima {
+             }
+ 
+             auto runner_ctx = get_context();
++            std::vector<LLLiteGraphControl> lllite;
++            if (lllite_inputs != nullptr) {
++                for (const auto& input : *lllite_inputs) {
++                    if (input.image->shape()[0] != x_tensor.shape()[0] * 8 || input.image->shape()[1] != x_tensor.shape()[1] * 8)
++                        throw std::runtime_error("Anima ControlNet-LLLite image size does not match the latent");
++                    auto control_ctx = runner_ctx;
++                    input.runner->configure_branch(control_ctx);
++                    auto image = ggml_scale_bias(runner_ctx.ggml_ctx, make_input(*input.image), 2.f, -1.f);  // [0, 1] -> [-1, 1]
++                    lllite.push_back({&input.runner->model, input.runner, input.runner->model.embed(&control_ctx, image), input.strength});
++                }
++            }
+             auto out        = net.forward(&runner_ctx,
+                                           x,
+                                           timesteps,
+@@ -706,7 +750,8 @@ namespace Anima {
+                                           t5_weights,
+                                           adapter_q_pe,
+                                           adapter_k_pe,
+-                                          ref_latents);
++                                          ref_latents,
++                                          std::move(lllite));
+ 
+             ggml_build_forward_expand(gf, out);
+             return gf;
+@@ -718,9 +763,10 @@ namespace Anima {
+                                   const sd::Tensor<float>& context                  = {},
+                                   const sd::Tensor<int32_t>& t5_ids                 = {},
+                                   const sd::Tensor<float>& t5_weights               = {},
+-                                  const std::vector<sd::Tensor<float>>& ref_latents = {}) {
++                                  const std::vector<sd::Tensor<float>>& ref_latents = {},
++                                  const std::vector<AnimaLLLiteInput>* lllite       = nullptr) {
+             auto get_graph = [&]() -> ggml_cgraph* {
+-                return build_graph(x, timesteps, context, t5_ids, t5_weights, ref_latents);
++                return build_graph(x, timesteps, context, t5_ids, t5_weights, ref_latents, lllite);
+             };
+             return restore_trailing_singleton_dims(GGMLRunner::compute(get_graph, n_threads, false), x.dim());
+         }
+@@ -737,7 +783,8 @@ namespace Anima {
+                            tensor_or_empty(diffusion_params.context),
+                            tensor_or_empty(extra->t5_ids),
+                            tensor_or_empty(extra->t5_weights),
+-                           diffusion_params.ref_latents ? *diffusion_params.ref_latents : empty_ref_latents);
++                           diffusion_params.ref_latents ? *diffusion_params.ref_latents : empty_ref_latents,
++                           extra->lllite);
+         }
+     };
+ }  // namespace Anima
+diff --git a/src/model/diffusion/anima_lllite.hpp b/src/model/diffusion/anima_lllite.hpp
+new file mode 100644
+index 0000000..46fc27f
+--- /dev/null
++++ b/src/model/diffusion/anima_lllite.hpp
+@@ -0,0 +1,233 @@
++#ifndef __SD_MODEL_DIFFUSION_ANIMA_LLLITE_HPP__
++#define __SD_MODEL_DIFFUSION_ANIMA_LLLITE_HPP__
++
++#include <map>
++#include <memory>
++#include <regex>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include "core/ggml_extend.h"
++#include "core/ggml_runner.h"
++#include "model/common/ggml_block.hpp"
++
++// ControlNet-LLLite for Anima (kohya-ss sd-scripts, networks/control_net_lllite_anima.py, architecture version 2).
++// A small conditioning network turns the control image into one embedding per image token; in every DiT block a
++// small MLP adds an input perturbation to the targeted self-attention projections (q, and k/v for some files).
++namespace Anima {
++    struct LLLiteConfig {
++        int64_t in_channels   = 3;
++        int64_t cond_dim      = 32;
++        int64_t cond_emb_dim  = 32;
++        int64_t mlp_dim       = 32;
++        int64_t model_dim     = 2048;
++        int cond_resblocks    = 1;
++        int num_layers        = 0;
++        bool target_q         = false;
++        bool target_kv        = false;
++    };
++
++    // Matches torch's _gn: at most 8 groups, halved until they divide the channels.
++    inline int lllite_groups(int64_t channels) {
++        int groups = 8;
++        while (groups > 1 && channels % groups != 0)
++            groups /= 2;
++        return groups;
++    }
++
++    inline std::string lllite_module_name(int layer, const std::string& proj) {
++        return "lllite_dit_blocks_" + std::to_string(layer) + "_self_attn_" + proj + "_proj";
++    }
++
++    struct LLLiteResBlock : public GGMLBlock {
++        explicit LLLiteResBlock(int64_t ch) {
++            blocks["norm1"] = std::make_shared<GroupNorm>(lllite_groups(ch), ch);
++            blocks["conv1"] = std::make_shared<Conv2d>(ch, ch, std::pair{3, 3}, std::pair{1, 1}, std::pair{1, 1});
++            blocks["norm2"] = std::make_shared<GroupNorm>(lllite_groups(ch), ch);
++            blocks["conv2"] = std::make_shared<Conv2d>(ch, ch, std::pair{3, 3}, std::pair{1, 1}, std::pair{1, 1});
++        }
++
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) {
++            auto norm1 = std::dynamic_pointer_cast<GroupNorm>(blocks["norm1"]);
++            auto conv1 = std::dynamic_pointer_cast<Conv2d>(blocks["conv1"]);
++            auto norm2 = std::dynamic_pointer_cast<GroupNorm>(blocks["norm2"]);
++            auto conv2 = std::dynamic_pointer_cast<Conv2d>(blocks["conv2"]);
++            auto h     = conv1->forward(ctx, ggml_silu(ctx->ggml_ctx, norm1->forward(ctx, x)));
++            h          = conv2->forward(ctx, ggml_silu(ctx->ggml_ctx, norm2->forward(ctx, h)));
++            return ggml_add(ctx->ggml_ctx, x, h);
++        }
++    };
++
++    struct LLLiteConditioning : public GGMLBlock {
++        int resblocks = 0;
++
++        explicit LLLiteConditioning(const LLLiteConfig& c)
++            : resblocks(c.cond_resblocks) {
++            const int64_t half = c.cond_dim / 2;
++            blocks["conv1"]    = std::make_shared<Conv2d>(c.in_channels, half, std::pair{4, 4}, std::pair{4, 4});
++            blocks["norm1"]    = std::make_shared<GroupNorm>(lllite_groups(half), half);
++            blocks["conv2"]    = std::make_shared<Conv2d>(half, half, std::pair{3, 3}, std::pair{1, 1}, std::pair{1, 1});
++            blocks["norm2"]    = std::make_shared<GroupNorm>(lllite_groups(half), half);
++            blocks["conv3"]    = std::make_shared<Conv2d>(half, c.cond_dim, std::pair{4, 4}, std::pair{4, 4});
++            blocks["norm3"]    = std::make_shared<GroupNorm>(lllite_groups(c.cond_dim), c.cond_dim);
++            for (int i = 0; i < resblocks; i++)
++                blocks["resblocks." + std::to_string(i)] = std::make_shared<LLLiteResBlock>(c.cond_dim);
++            blocks["proj"]     = std::make_shared<Conv2d>(c.cond_dim, c.cond_emb_dim, std::pair{1, 1});
++            blocks["out_norm"] = std::make_shared<LayerNorm>(c.cond_emb_dim);
++        }
++
++        // image: [W, H, C, 1] in [-1, 1]; returns [cond_emb_dim, (H/16)*(W/16), 1] in row-major token order.
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* image) {
++            auto step = [&](const char* conv, const char* norm, ggml_tensor* x) {
++                x = std::dynamic_pointer_cast<Conv2d>(blocks[conv])->forward(ctx, x);
++                return ggml_silu(ctx->ggml_ctx, std::dynamic_pointer_cast<GroupNorm>(blocks[norm])->forward(ctx, x));
++            };
++            auto h = step("conv1", "norm1", image);
++            h      = step("conv2", "norm2", h);
++            h      = step("conv3", "norm3", h);
++            for (int i = 0; i < resblocks; i++)
++                h = std::dynamic_pointer_cast<LLLiteResBlock>(blocks["resblocks." + std::to_string(i)])->forward(ctx, h);
++            h = std::dynamic_pointer_cast<Conv2d>(blocks["proj"])->forward(ctx, h);                        // [w, h, C, N]
++            h = ggml_reshape_3d(ctx->ggml_ctx, h, h->ne[0] * h->ne[1], h->ne[2], h->ne[3]);              // [S, C, N]
++            h = ggml_cont(ctx->ggml_ctx, ggml_permute(ctx->ggml_ctx, h, 1, 0, 2, 3));                   // [C, S, N]
++            return std::dynamic_pointer_cast<LayerNorm>(blocks["out_norm"])->forward(ctx, h);
++        }
++    };
++
++    struct LLLiteModule : public GGMLBlock {
++        int64_t cond_emb_dim;
++        int64_t mlp_dim;
++
++        void init_params(ggml_context* ctx, const String2TensorStorage& = {}, const std::string = "") override {
++            params["depth_embed"] = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, cond_emb_dim);
++        }
++
++        LLLiteModule(int64_t in_dim, int64_t cond_emb_dim, int64_t mlp_dim)
++            : cond_emb_dim(cond_emb_dim), mlp_dim(mlp_dim) {
++            blocks["down"]         = std::make_shared<Linear>(in_dim, mlp_dim);
++            blocks["mid"]          = std::make_shared<Linear>(mlp_dim + cond_emb_dim, mlp_dim);
++            blocks["cond_to_film"] = std::make_shared<Linear>(cond_emb_dim, 2 * mlp_dim);
++            blocks["up"]           = std::make_shared<Linear>(mlp_dim, in_dim);
++        }
++
++        // x: [D, S, N] (the projection input); cond: [cond_emb_dim, S, 1]. Returns the perturbation to add to x.
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_tensor* cond, float multiplier) {
++            auto* g        = ctx->ggml_ctx;
++            auto down      = std::dynamic_pointer_cast<Linear>(blocks["down"]);
++            auto mid       = std::dynamic_pointer_cast<Linear>(blocks["mid"]);
++            auto film      = std::dynamic_pointer_cast<Linear>(blocks["cond_to_film"]);
++            auto up        = std::dynamic_pointer_cast<Linear>(blocks["up"]);
++            auto local     = ggml_add(g, cond, params["depth_embed"]);
++            if (local->ne[2] != x->ne[2])
++                local = ggml_repeat_4d(g, local, local->ne[0], local->ne[1], x->ne[2], 1);
++            auto h         = ggml_silu(g, down->forward(ctx, x));
++            auto gb        = film->forward(ctx, local);
++            auto gamma     = ggml_cont(g, ggml_view_3d(g, gb, mlp_dim, gb->ne[1], gb->ne[2], gb->nb[1], gb->nb[2], 0));
++            auto beta      = ggml_cont(g, ggml_view_3d(g, gb, mlp_dim, gb->ne[1], gb->ne[2], gb->nb[1], gb->nb[2], mlp_dim * gb->nb[0]));
++            auto m         = mid->forward(ctx, ggml_concat(g, local, h, 0));
++            m              = ggml_add(g, ggml_add(g, m, ggml_mul(g, m, gamma)), beta);
++            auto out       = up->forward(ctx, ggml_silu(g, m));
++            return multiplier == 1.f ? out : ggml_scale(g, out, multiplier);
++        }
++    };
++
++    struct LLLiteNet : public GGMLBlock {
++        LLLiteConfig config;
++
++        LLLiteNet() = default;
++        explicit LLLiteNet(LLLiteConfig c)
++            : config(c) {
++            blocks["lllite_conditioning1"] = std::make_shared<LLLiteConditioning>(c);
++            for (int i = 0; i < c.num_layers; i++) {
++                if (c.target_q)
++                    blocks[lllite_module_name(i, "q")] = std::make_shared<LLLiteModule>(c.model_dim, c.cond_emb_dim, c.mlp_dim);
++                if (c.target_kv) {
++                    blocks[lllite_module_name(i, "k")] = std::make_shared<LLLiteModule>(c.model_dim, c.cond_emb_dim, c.mlp_dim);
++                    blocks[lllite_module_name(i, "v")] = std::make_shared<LLLiteModule>(c.model_dim, c.cond_emb_dim, c.mlp_dim);
++                }
++            }
++        }
++
++        static bool has_weights(const String2TensorStorage& weights) {
++            return weights.count("lllite_conditioning1.conv1.weight") != 0;
++        }
++
++        static LLLiteConfig detect_config(const String2TensorStorage& weights) {
++            LLLiteConfig c;
++            auto find = [&](const std::string& name) -> const TensorStorage& {
++                auto it = weights.find(name);
++                if (it == weights.end())
++                    throw std::runtime_error("invalid Anima ControlNet-LLLite weights: missing " + name);
++                return it->second;
++            };
++            for (const auto& [name, _] : weights)
++                if (name.rfind("lllite_conditioning1.aspp", 0) == 0)
++                    throw std::runtime_error("Anima ControlNet-LLLite with ASPP is not supported");
++            const auto& conv1 = find("lllite_conditioning1.conv1.weight");  // ne: [kw, kh, in, out]
++            const auto& conv3 = find("lllite_conditioning1.conv3.weight");
++            const auto& proj  = find("lllite_conditioning1.proj.weight");
++            c.in_channels     = conv1.ne[2];
++            c.cond_dim        = conv3.ne[3];
++            c.cond_emb_dim    = proj.ne[3];
++            if (c.in_channels != 3)
++                throw std::runtime_error("Anima ControlNet-LLLite with " + std::to_string(c.in_channels) +
++                                         " input channels (inpainting) is not supported");
++            c.cond_resblocks = 0;
++            while (weights.count("lllite_conditioning1.resblocks." + std::to_string(c.cond_resblocks) + ".conv1.weight"))
++                c.cond_resblocks++;
++            c.target_q  = weights.count(lllite_module_name(0, "q") + ".down.weight") != 0;
++            c.target_kv = weights.count(lllite_module_name(0, "k") + ".down.weight") != 0;
++            if (!c.target_q && !c.target_kv)
++                throw std::runtime_error("Anima ControlNet-LLLite targets other layers than self-attention q/k/v");
++            const auto& down = find(lllite_module_name(0, c.target_q ? "q" : "k") + ".down.weight");  // ne: [in, mlp]
++            c.model_dim      = down.ne[0];
++            c.mlp_dim        = down.ne[1];
++            while (weights.count(lllite_module_name(c.num_layers, c.target_q ? "q" : "k") + ".down.weight"))
++                c.num_layers++;
++            return c;
++        }
++
++        ggml_tensor* embed(GGMLRunnerContext* ctx, ggml_tensor* image) {
++            return std::dynamic_pointer_cast<LLLiteConditioning>(blocks["lllite_conditioning1"])->forward(ctx, image);
++        }
++
++        // Perturbation for one projection input, or nullptr when this file does not target it.
++        ggml_tensor* perturb(GGMLRunnerContext* ctx, int layer, const char* proj, ggml_tensor* x, ggml_tensor* cond, float multiplier) {
++            auto it = blocks.find(lllite_module_name(layer, proj));
++            if (it == blocks.end())
++                return nullptr;
++            return std::dynamic_pointer_cast<LLLiteModule>(it->second)->forward(ctx, x, cond, multiplier);
++        }
++    };
++
++    struct LLLiteRunner : public GGMLRunner {
++        LLLiteNet model;
++
++        LLLiteRunner(ggml_backend_t backend, const String2TensorStorage& weights, const std::shared_ptr<RunnerWeightManager>& manager)
++            : GGMLRunner(backend, manager), model(LLLiteNet::detect_config(weights)) {
++            model.init(params_ctx, weights, "");
++        }
++
++        std::string get_desc() override { return "anima_lllite"; }
++        void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) { model.get_param_tensors(tensors, ""); }
++        ggml_backend_t compute_backend() const { return runtime_backend; }
++        size_t extra_graph_size() const { return weight_adapter ? weight_adapter->get_extra_graph_size() : 0; }
++        void configure_branch(GGMLRunnerContext& ctx) const {
++            ctx.weight_adapter = weight_adapter;
++            ctx.attn_type      = attn_type;
++            ctx.linear_scale   = linear_scale;
++            ctx.attn_scale     = attn_scale;
++        }
++    };
++
++    // One LLLite in the DiT graph: its embedding is computed once per graph from the control image.
++    struct LLLiteGraphControl {
++        LLLiteNet* model;
++        const LLLiteRunner* runner;
++        ggml_tensor* cond;
++        float strength;
++    };
++}  // namespace Anima
++
++#endif  // __SD_MODEL_DIFFUSION_ANIMA_LLLITE_HPP__
+diff --git a/src/model/diffusion/model.hpp b/src/model/diffusion/model.hpp
+index 0297e73..2d00284 100644
+--- a/src/model/diffusion/model.hpp
++++ b/src/model/diffusion/model.hpp
+@@ -54,9 +54,20 @@ struct Flux3DiffusionExtra {
+     const sd::Tensor<float>* target_timestep = nullptr;
+ };
+ 
++namespace Anima {
++    struct LLLiteRunner;
++}
++
++struct AnimaLLLiteInput {
++    Anima::LLLiteRunner* runner;
++    const sd::Tensor<float>* image;  // [W, H, 3, 1] in [0, 1], 8x the latent size
++    float strength;
++};
++
+ struct AnimaDiffusionExtra {
+-    const sd::Tensor<int32_t>* t5_ids   = nullptr;
+-    const sd::Tensor<float>* t5_weights = nullptr;
++    const sd::Tensor<int32_t>* t5_ids                = nullptr;
++    const sd::Tensor<float>* t5_weights              = nullptr;
++    const std::vector<AnimaLLLiteInput>* lllite      = nullptr;
+ };
+ 
+ struct QwenImage21DiffusionExtra {

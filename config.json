@@ -1,0 +1,16 @@
+{
+  "engine": {
+    "sd_server": "auto",
+    "diffusion_model": "models/diffusion_models/z_image_turbo_sdengine_int8.safetensors",
+    "llm": "models/text_encoders/qwen_3_4b_sdengine_int8.safetensors",
+    "vae": "models/vae/ae.safetensors",
+    "tae": "models/vae/taef1.safetensors",
+    "lora_dir": "models/loras",
+    "control_net": "models/controlnet/Z-Image-Turbo-Fun-Controlnet-Union-2.1_sdengine_int8.safetensors",
+    "threads": 0,
+    "vae_tiling": false,
+    "extra_args": [],
+    "output_dir": "outputs",
+    "log_file": "logs/sd-server.log"
+  }
+}

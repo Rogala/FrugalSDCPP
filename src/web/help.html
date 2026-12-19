@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrugalSDCPP · Help</title>
+<script>
+  try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("sdengine.ui.v1")).theme || "dark"; } catch (e) {}
+</script>
+<link rel="stylesheet" href="app.css">
+<style>
+  body { overflow: auto; display: block; }
+  .page { max-width: 820px; margin: 0 auto; padding: 18px 22px 60px; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  h2 { font-size: 17px; margin: 26px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  p, li { color: var(--text); }
+  .muted { color: var(--muted); }
+  nav a, a { color: var(--accent); }
+  nav { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); }
+  kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--panel-2); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>FrugalSDCPP help</h1>
+  <p class="muted">Work in progress. When FrugalSDCPP is started with an engine in <code>config.json</code>, all modes generate real pictures (the top bar says "engine ready"); ControlNet needs <code>engine.control_net</code> there, otherwise it stays simulated. Quantization converts real files (it works even while the engine is off, so the official weights can be converted before the first picture). In IMG2IMG, Inpaint and Outpaint the picture (and the mask) is scaled to the nearest size the model takes (sides in steps of 32). Times are estimated from measurements on this PC.</p>
+  <nav>
+    <a href="#start">Quick start</a><a href="#modes">Modes</a><a href="#dock">The dock</a>
+    <a href="#settings">Settings (gear)</a><a href="#speed">Speed and memory</a><a href="#keys">Keyboard</a>
+  </nav>
+
+  <h2 id="start">Quick start</h2>
+  <ol>
+    <li>Type what you want in the prompt box under the image.</li>
+    <li>Press <b>Generate</b> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</li>
+    <li>Results appear in the big area; earlier ones stay in the strip below it. Hover a thumbnail to send it to the input or reuse its prompt and seed.</li>
+  </ol>
+
+  <h2 id="modes">Modes</h2>
+  <p>The <b>Model</b> block at the top of the dock is chosen once: the model and its weights (int8, mixed, int4, or the author's original in bf16, fp16 or fp8 when its file is in the folder), the text encoder,
+    the VAE, speed and sampling (steps, CFG, sampler, scheduler) and up to three LoRAs. A speed preset fills in the sampling row. Click its title to fold it into one line.
+    With the engine, a ✓ or ✗ next to each file shows whether it is in the model folders (read when the engine starts and on
+    <b>Check again</b>). Other files take effect at the next <b>Generate</b>: the engine restarts with them in a second or two and
+    loads them during the first picture. The TAE picked as VAE decodes the final picture too (about 1 s instead of 16 s on a CPU, lower quality).
+    The ControlNet model is loaded only for ControlNet pictures: after one, sd-server keeps it in memory, so the next picture of
+    another mode restarts the engine without it (a second) and the memory is free again.
+    Any other safetensors file you put into a model folder (text encoder, VAE, ControlNet, LoRA; fp8, fp16, bf16, int8 or int4)
+    shows up in the lists after <b>Look in the folders again</b>. FrugalSDCPP never picks such a file by itself: it may not fit the model.</p>
+  <p>Below it, the mode tabs choose what the engine does. Each mode has its own first tab; <b>Setup</b> (size, number of images, seed,
+    negative prompt) is shared by all modes. <b>Styles</b> appear in Create, IMG2IMG and ControlNet; Inpaint and Outpaint
+    have none, because the new part must match the picture that is already there. The style set is Pixaroma 260+ by Pixaroma, with
+    previews by bsdesigner; open <b>Final prompt</b> to see what the styles add. The ControlNet mode also picks the ControlNet model; one Union model
+    holds several control types, and each control image chooses its own.</p>
+  <table>
+    <tr><th>Mode</th><th>What it does</th><th>What you give it</th></tr>
+    <tr><td>Create</td><td>A new image from the prompt.</td><td>Prompt, aspect ratio.</td></tr>
+    <tr><td>IMG2IMG</td><td>Redraws a whole picture in a new way.</td><td>Input image, <i>Strength</i>: low keeps it, high changes more.</td></tr>
+    <tr><td>Edit</td><td>Changes a picture by an instruction ("make it a sunny day", "replace the cat with a dog") and keeps the rest. Only for models that can edit (FLUX.2 klein).</td><td>Input image as the reference, the instruction in the prompt. A step costs about twice a Create step.</td></tr>
+    <tr><td>Inpaint</td><td>Redraws only the painted part.</td><td>Input image and a mask painted in the dock or, for precise work, in the full-screen editor (⛶): brush size with [ and ], B brush, E eraser, Ctrl+Z undo, Esc or Done to return. The prompt describes the new part.</td></tr>
+    <tr><td>Outpaint</td><td>Extends the picture beyond its borders.</td><td>Input image, sides to extend and by how much. The dashed frame shows the original.</td></tr>
+    <tr><td>ControlNet</td><td>Follows the outlines of another picture.</td><td>One control image (Canny for now). <i>Strength</i> is how strictly (0.65–1.0; 0.8 already copies the outline closely), <i>Stop at</i> is until which part of the steps (not passed to the engine yet: it always follows to the end). Use our int8 ControlNet: the same picture as the full file with 3 GB less memory.
+      FLUX.2 klein and FLUX 3 klein have no ControlNet file: there the map (Canny made from any picture, or your own pose,
+      sketch or depth map) guides an Edit of the picture, so no extra file is needed; Strength and Stop at do not apply, and
+      a picture takes as long as an Edit (about 1 min 45 s at 512×512 on a CPU with FLUX.2 klein).
+      Anima uses small ControlNet-LLLite files, one per control type (lineart from any picture through Canny; pose, depth
+      and scribble from a ready map); Strength 1.0 is the trained one. They add little time (pose about a third more per step).</td></tr>
+    <tr><td>Quantization</td><td>Converts a model into smaller int8, mixed or int4 weights that load faster and need less memory.</td><td>A source model (bf16, fp16, fp32, fp8 or nvfp4 safetensors) and the target. <i>Compare</i> checks a converted file against a reference. The tab lists the files in the model folders; files that are already int8 or int4 are greyed out. The result is written next to the source (a <code>.part</code> file until it is complete, removed on Stop). A conversion and a picture never run at the same time.</td></tr>
+  </table>
+  <p><b>Missing files.</b> FrugalSDCPP does not download models. <b>Where to get…</b> shows the official page of each missing
+    file and the folder to put it into (the same sub-folders as ComfyUI: diffusion_models, text_encoders, vae, controlnet).
+    Our own formats (int8, mixed, int4) are made from the official weights on the Quantization tab.</p>
+  <p>The input image is shared by IMG2IMG, Edit, Inpaint and Outpaint: drop a file on the dock, choose one, or take the current result.</p>
+
+  <h2 id="dock">The dock</h2>
+  <ul>
+    <li><b>Width</b>: the dock always takes a third of the window (at least 400 px).</li>
+    <li><b>Picture size</b> (Setup): pick a <b>Shape</b> (1:1 … 21:9, the last button turns it portrait) and a <b>Size</b>
+      (512 … 2K: the pixel count of a square with that side). Width and height are rounded to what the model needs
+      (multiples of 32 for Z-Image) and kept within its largest side; you can also type them.</li>
+    <li><b>Seed</b>: the image uses the number in the field; then it changes as the list next to it says
+      (as "control after generate" in ComfyUI): <b>fixed</b>, <b>+1</b>, <b>−1</b> or <b>random</b>. 🎲 picks a new random seed now.
+      <b>Reuse</b> in the gallery sets that image's seed and switches to fixed.</li>
+    <li><b>Side</b>: the <b>&#8644;</b> button moves it left or right.</li>
+    <li><b>Separate window</b>: the <b>&#10697;</b> button, useful with two monitors. Settings stay in step with the main window. Close that window or press <i>Return dock to main window</i> to bring it back.</li>
+    <li><b>Collapse</b>: the <b>»</b> button; the thin bar at the edge opens it again.</li>
+  </ul>
+
+  <h2 id="settings">Settings (gear)</h2>
+  <table>
+    <tr><th>Section</th><th>What is there</th></tr>
+    <tr><td>Theme and dock</td><td>Dark, gray or light theme; where the dock lives.</td></tr>
+    <tr><td>Engine and hardware</td><td>The line at the top shows this PC: the CPU and RAM FrugalSDCPP found and the device sd-server computes on (CPU, CUDA or Vulkan GPU). Time estimates start from our measurements; after each picture FrugalSDCPP remembers the real step speed of this PC for that model and weights, so the estimate fits your PC. On hardware we have not measured, the first estimate says "rough until the first picture". CPU threads, weights (int8, mixed, int4), VAE tiling (set in <code>config.json</code>), live preview.</td></tr>
+    <tr><td>Folders</td><td>Models and LoRA folders, extra folders of ComfyUI or Fooocus, where images are saved and in which format.</td></tr>
+    <tr><td>Language</td><td>English, Ukrainian, German, French, Spanish, Italian, Portuguese, Chinese or Japanese; the browser's language is picked first. Each language is one file in <code>web/lang/</code>: if you find a mistake, fix the file and send a pull request on GitHub (see <code>web/lang/README.md</code>).</td></tr>
+  </table>
+  <p>Everything is remembered in this browser.</p>
+
+  <h2 id="speed">Speed and memory</h2>
+  <ul>
+    <li><b>Speed</b> presets fill in the sampling row of the Model block; you can change it by hand.</li>
+    <li>The new picture starts at the size that suits your hardware: 768 on a CPU or a 2 GB GPU, 512 with Vulkan on 2 GB.
+      <b>Draft</b> 512×512 is about five times faster than 1024×1024: good for trying prompts.</li>
+    <li>The time and the RAM peak under the model come from measurements and include loading, the text encoder and the VAE.
+      The parts run one after another, so the peak is the largest of them, not their sum. With a starting picture
+      (IMG2IMG, Inpaint, Outpaint, the ControlNet hint) the time also includes encoding it (about 8 s at 512×512 on a CPU).
+      The live preview costs about 1.5 s per step on a CPU and 1.2 s on a GT 1030; turn it off in Settings for faster pictures.
+      While a picture is being made, the time left is counted from the real speed of its steps.</li>
+    <li><b>int8</b> is the best choice when it fits: on a CPU it is also the fastest. <b>mixed</b> and <b>int4</b> save about
+      2 GB of RAM and are a few percent slower on a CPU; with ControlNet on 16 GB they are faster, because int8 then needs the page file.
+      On a 2 GB GPU such as the GT 1030 <b>int4</b> is twice as fast as int8 (part of it stays in video memory), so it is picked there first.</li>
+    <li>A LoRA adds about 0.2–0.3 GB; ControlNet int8 adds about 3.3 GB and makes each step about 1.5 times longer on a CPU.</li>
+    <li>The <b>TAE</b> VAE decodes about ten times faster (1 minute less for 1024×1024 on a CPU) with slightly softer detail.</li>
+  </ul>
+
+  <h2 id="keys">Keyboard</h2>
+  <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> in the prompt box starts generation.</p>
+</div>
+</body>
+</html>
