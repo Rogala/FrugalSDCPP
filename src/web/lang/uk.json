@@ -289,5 +289,8 @@
   "Report a problem": "Повідомити про проблему",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "Відкриває звернення на GitHub, де вже вписано цей ПК, модель і стан рушія; перед надсиланням його можна змінити.",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "Рушій для відеокарти впав. Зробити цю картинку на процесорі? Це повільніше, зате працює на будь-якому ПК.",
-  "restarting the engine on the processor…": "перезапускаю рушій на процесорі…"
+  "restarting the engine on the processor…": "перезапускаю рушій на процесорі…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "рушій не може прочитати цей файл (шари NVFP4). Сконвертуйте його в int8 на вкладці Quantization; новий файл вибереться сам.",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "рушій не може прочитати цей файл. Сконвертуйте його в int8 на вкладці Quantization і виберіть новий файл.",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "Спершу сконвертуйте цей файл: рушій не читає його шари NVFP4."
 }

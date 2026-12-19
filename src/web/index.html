@@ -109,41 +109,41 @@
             <span class="role" x-text="t('Diffusion model')"></span>
             <select class="grow" x-model="$store.ui.weights" :title="fileName(ditPart())">
               <template x-for="w in weightList()" :key="w">
-                <option :value="w" :selected="w === $store.ui.weights" x-text="($store.ui.scanTick, fileName(model().dit[w]) + (model().dit[w].have ? '' : ' ✗'))"></option>
+                <option :value="w" :selected="w === $store.ui.weights" x-text="($store.ui.scanTick, fileName(model().dit[w]) + fileMark(model().dit[w]))"></option>
               </template>
             </select>
             <span class="dim size" x-text="gbText(ditPart())"></span>
-            <b :class="ditPart().have ? 'ok' : 'bad'" x-text="ditPart().have ? '✓' : '✗'"></b>
+            <b :class="partOK(ditPart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(ditPart()) ? '✓' : fileMark(ditPart()).trim())" :title="needsConvert(ditPart()) ? t('Convert this file first: the engine cannot read its NVFP4 layers.') : ''"></b>
           </div>
           <div class="bundle-row">
             <span class="role" x-text="t('Text encoder')"></span>
             <select class="grow" x-model="$store.ui.te[model().family]" :title="fileName(tePart())">
               <template x-for="p in shownParts(fam().te)" :key="p.file">
-                <option :value="p.file" :selected="p.file === tePart().file" x-text="($store.ui.scanTick, fileName(p) + (p.have ? '' : ' ✗'))" :title="p.label"></option>
+                <option :value="p.file" :selected="p.file === tePart().file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))" :title="p.label"></option>
               </template>
             </select>
             <span class="dim size" x-text="gbText(tePart())"></span>
-            <b :class="tePart().have ? 'ok' : 'bad'" x-text="tePart().have ? '✓' : '✗'"></b>
+            <b :class="partOK(tePart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(tePart()) ? '✓' : fileMark(tePart()).trim())" :title="needsConvert(tePart()) ? t('Convert this file first: the engine cannot read its NVFP4 layers.') : ''"></b>
           </div>
           <div class="bundle-row" x-show="fam().clip">
             <span class="role">CLIP-L</span>
             <select class="grow" x-model="$store.ui.clip[model().family]" :title="fileName(clipPart())">
               <template x-for="p in (fam().clip ? shownParts(fam().clip) : [])" :key="p.file">
-                <option :value="p.file" :selected="p.file === (clipPart() || {}).file" x-text="($store.ui.scanTick, fileName(p) + (p.have ? '' : ' ✗'))"></option>
+                <option :value="p.file" :selected="p.file === (clipPart() || {}).file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))"></option>
               </template>
             </select>
             <span class="dim size" x-text="clipPart() ? gbText(clipPart()) : ''"></span>
-            <b :class="(clipPart() || {}).have ? 'ok' : 'bad'" x-text="(clipPart() || {}).have ? '✓' : '✗'"></b>
+            <b :class="partOK(clipPart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(clipPart()) ? '✓' : fileMark(clipPart()).trim())"></b>
           </div>
           <div class="bundle-row">
             <span class="role">VAE</span>
             <select class="grow" x-model="$store.ui.vae[model().family]" :title="fileName(vaePart())">
               <template x-for="p in shownParts(fam().vae)" :key="p.file">
-                <option :value="p.file" :selected="p.file === vaePart().file" x-text="($store.ui.scanTick, fileName(p) + (p.have ? '' : ' ✗'))" :title="t(p.label)"></option>
+                <option :value="p.file" :selected="p.file === vaePart().file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))" :title="t(p.label)"></option>
               </template>
             </select>
             <span class="dim size" x-text="gbText(vaePart())"></span>
-            <b :class="vaePart().have ? 'ok' : 'bad'" x-text="vaePart().have ? '✓' : '✗'"></b>
+            <b :class="partOK(vaePart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(vaePart()) ? '✓' : fileMark(vaePart()).trim())"></b>
           </div>
           <div class="bundle-row">
             <span class="role" x-text="t('Speed')"></span>

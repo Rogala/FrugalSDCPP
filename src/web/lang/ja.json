@@ -289,5 +289,8 @@
   "Report a problem": "問題を報告",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "この PC、モデル、エンジンの状態を記入した GitHub の Issue を開きます。送信前に編集できます。",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "グラフィックカード用エンジンが失敗しました。この画像を CPU で作成しますか？遅くなりますが、どの PC でも動きます。",
-  "restarting the engine on the processor…": "CPU でエンジンを再起動しています…"
+  "restarting the engine on the processor…": "CPU でエンジンを再起動しています…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "エンジンはこのファイル（NVFP4 レイヤー）を読み込めません。Quantization タブで int8 に変換してください。新しいファイルは自動で選ばれます。",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "エンジンはこのファイルを読み込めません。Quantization タブで int8 に変換し、新しいファイルを選んでください。",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "先にこのファイルを変換してください：エンジンは NVFP4 レイヤーを読み込めません。"
 }

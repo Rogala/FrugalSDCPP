@@ -289,5 +289,8 @@
   "Report a problem": "Informar de un problema",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "Abre un issue en GitHub con este PC, el modelo y el estado del motor ya rellenados; puede editarlo antes de enviarlo.",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "El motor de la tarjeta gráfica falló. ¿Crear esta imagen con el procesador? Es más lento, pero funciona en cualquier PC.",
-  "restarting the engine on the processor…": "reiniciando el motor en el procesador…"
+  "restarting the engine on the processor…": "reiniciando el motor en el procesador…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "el motor no puede leer este archivo (capas NVFP4). Conviértelo a int8 en la pestaña Quantization; el archivo nuevo se elige solo.",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "el motor no puede leer este archivo. Conviértelo a int8 en la pestaña Quantization y elige el archivo nuevo.",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "Convierte primero este archivo: el motor no puede leer sus capas NVFP4."
 }

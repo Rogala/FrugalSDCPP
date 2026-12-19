@@ -658,6 +658,7 @@ function defaults() {
     // not saved
     input: "", inputW: 0, inputH: 0, mask: "", controls: [], selControl: 0,
     engine: { status: "off", error: "", control: false, files: {} }, // from /api/status; "ready" generates for real
+    learnTick: 0, // bumped when a speed was learned (learnStep)
     scanTick: 0, // bumped when the model folders were scanned: the catalog's "have" flags changed
     running: false, progress: 0, progressText: "", hasResult: false, settingsOpen: false, getParts: [], maskEditor: false, showMask: true,
     dockOnly: new URLSearchParams(location.search).has("dock"),
@@ -761,6 +762,18 @@ document.addEventListener("alpine:init", () => {
     // LoRAs made for other models only (the Anima turbo LoRA is for Aesthetic) are taken off.
     s.loras = s.loras.filter((l) => { const i = loraInfo(l.name); return !i.models || i.models.includes(m.id); });
     s.livePreview = previewByDefault(m);
+  });
+
+  // A model picked on the Quantization tab gets the format this PC runs best (int4 on the GT 1030, home, beta test
+  // 2026-12-19); a text encoder or VAE gets int8. The person can still change it.
+  let quantFor = ""; // only a newly picked source resets the format, not a reload of the file list
+  Alpine.effect(() => {
+    const f = quantSource();
+    if (!f || quantKey(f) === quantFor) return;
+    quantFor = quantKey(f);
+    const m = f.kind === "diffusion_models" && f.arch && MOCK.models.find((x) => x.arch === f.arch);
+    const w = m ? (m.defaultWeights || {})[HW().key || "cpu"] : "";
+    s.quant.target = ["int8", "mixed", "int4"].includes(w) ? w : "int8";
   });
 
   // Remember the weights picked for each model (see the model switch above).
@@ -883,7 +896,7 @@ function reportURL() {
   const body = [
     "**What happened**", "", "", "**What I expected**", "", "", "---",
     `FrugalSDCPP: ${s.version || "?"}`,
-    `PC: ${hwText()}`,
+    `PC: ${hwText(true)}`,
     `Engine: ${e.status || "?"}${e.error ? ` (${e.error.split(/[A-Z]:\\/)[0].trim()})` : ""}`,
     `Model: ${m.name} · ${fileName(ditPart())} · ${fileName(tePart())} · ${fileName(vaePart())}`,
     `Mode: ${s.mode}, ${w}x${h}, ${s.steps} steps, ${s.sampler} / ${s.scheduler}`,
@@ -893,10 +906,11 @@ function reportURL() {
   return `${ISSUES}?labels=beta&title=${encodeURIComponent("[beta] ")}&body=${encodeURIComponent(body)}`;
 }
 
-function hwText() {
-  const h = HW();
-  const gpu = h.gpu ? `${h.gpu}${h.vramGB ? ` ${h.vramGB} GB` : ""}` : t("no GPU");
-  return `${h.cpu} · ${h.threads} ${t("threads")} · ${h.ramGB} GB RAM · ${gpu} · ${h.backend}`;
+// english: for the GitHub report, which is read in English whatever the interface language (home, 2026-12-19).
+function hwText(english = false) {
+  const h = HW(), tr = english ? (x) => x : t;
+  const gpu = h.gpu ? `${h.gpu}${h.vramGB ? ` ${h.vramGB} GB` : ""}` : tr("no GPU");
+  return `${h.cpu} · ${h.threads} ${tr("threads")} · ${h.ramGB} GB RAM · ${gpu} · ${h.backend}`;
 }
 
 function layoutClass() {
@@ -934,7 +948,7 @@ const weightName = (w = weightsOf(), m = model()) => (wclass(w, m) === "original
 // missing int8 with ✗ (beta test from the zip, 2026-12-19).
 function defaultWeights(m = model()) {
   const w = (m.defaultWeights || {})[HW().key || "cpu"] || "int8", list = weightList(m);
-  const have = [w, ...list].filter((k) => list.includes(k) && m.dit[k].have);
+  const have = [w, ...list].filter((k) => list.includes(k) && partOK(m.dit[k]));
   return have[0] || (list.includes(w) ? w : list[0]);
 }
 // The live preview is on by default unless a frame costs more than half a step on this PC: Anima's taew2_1 on the
@@ -955,13 +969,30 @@ const ditPart = (m = model()) => {
 // A text encoder or VAE list shows the catalog's missing files (with ✗) only while none of that kind is there:
 // then the person needs one of them; once a working file is in the folder, the others are noise (user, 2026-12-12).
 const shownParts = (list) => (list.some((x) => x.have) ? list.filter((x) => x.have) : list);
+// Files stable-diffusion.cpp cannot load: NVFP4 layers (Comfy-Org's qwen_3_4b_fp8_mixed). The Quantization tab
+// turns them into int8 (beta test, 2026-12-19). Filled by scanModels from the files' formats.
+const UNREADABLE = new Set();
+// The real size of each file that is there: a file found under another name of a catalog entry (the bf16
+// qwen_3_4b, 8.04 GB) is not the entry's 4.42 GB (home, beta test 2026-12-19).
+const SIZES = new Map();
+const needsConvert = (p) => !!p && !!p.have && UNREADABLE.has(fileName(p));
+// The mark after a file in a picker: missing ✗, to be converted first ⚠.
+const fileMark = (p) => (!p || !p.have ? " ✗" : needsConvert(p) ? " ⚠" : "");
+const partOK = (p) => !!p && !!p.have && !needsConvert(p);
+// A part picked by default: one that is there and loads, then one that is there, then the first.
+const pickPart = (list, want) => list.find((x) => x.file === want) || list.find((x) => partOK(x) && !x.other)
+  || list.find((x) => x.have && !x.other) || list[0];
+// Every file the model needs is there and loads: a diffusion model, a text encoder (and CLIP-L) and a full VAE.
+function modelComplete(m) {
+  const f = MOCK.families[m.family] || {};
+  const any = (list, ok = () => true) => (list || []).some((x) => partOK(x) && ok(x));
+  return any(Object.values(m.dit)) && any(f.te) && (!f.clip || any(f.clip)) && any(f.vae, (x) => !x.tae);
+}
 function tePart() {
-  const list = shownParts(fam().te), want = S().te[model().family];
-  return list.find((x) => x.file === want) || list.find((x) => x.have && !x.other) || list[0];
+  return pickPart(shownParts(fam().te), S().te[model().family]);
 }
 function vaePart() {
-  const list = shownParts(fam().vae), want = S().vae[model().family];
-  return list.find((x) => x.file === want) || list.find((x) => x.have && !x.other) || list[0];
+  return pickPart(shownParts(fam().vae), S().vae[model().family]);
 }
 // A model without a ControlNet gets an empty part, so the ControlNet tab shows that instead of breaking.
 const NO_CN = { file: "", label: "No ControlNet for this model", have: false, types: [], none: true };
@@ -976,8 +1007,7 @@ const modesShown = () => MODES.filter((m) => (m.id !== "controlnet" || !cnPart()
 const schedulers = () => MOCK.schedulers;
 function clipPart() {
   if (!fam().clip) return null;
-  const list = shownParts(fam().clip), want = S().clip[model().family];
-  return list.find((x) => x.file === want) || list.find((x) => x.have && !x.other) || list[0];
+  return pickPart(shownParts(fam().clip), S().clip[model().family]);
 }
 // A speed that switches a turbo LoRA on (Kontext): the file if it is in the LoRA folder.
 function speedLora(sp = model().speeds.find((x) => x.id === S().speed)) {
@@ -1010,7 +1040,10 @@ function loaderSummary() {
 function bundleSummary() {
   return bundle().map((b) => `${t(b.role)} <b class="${b.part.have ? "ok" : "bad"}">${b.part.have ? "✓" : "✗"}</b>`).join(" · ");
 }
-const gbText = (p) => (p.gb ? `${p.gb.toFixed(2)} GB` : "");
+const gbText = (p) => {
+  const gb = (p.have && SIZES.get(fileName(p))) || p.gb;
+  return gb ? `${gb.toFixed(2)} GB` : "";
+};
 function downloadPart(p, role = "ControlNet") {
   S().getParts = [Object.assign({ role }, p)];
 }
@@ -1052,7 +1085,15 @@ async function scanModels() {
   }
   for (const list of Object.values(MOCK.loras)) mark(list, "loras");
   addOtherFiles(found);
-  await addRenamedModels(found);
+  let described = null; // format, size and architecture of each file (/api/quant/files)
+  try { described = await api("GET", "/api/quant/files"); } catch { /* an older server: no marks */ }
+  UNREADABLE.clear();
+  SIZES.clear();
+  for (const f of described || []) {
+    if (/nvfp4/.test(f.format || "")) UNREADABLE.add(f.name);
+    if (f.size_gb) SIZES.set(f.name, f.size_gb);
+  }
+  addRenamedModels(found, described);
   // A missing file picked while another of the model is there (e.g. just converted): take the one that is there.
   if (!ditPart().have) S().weights = defaultWeights();
   S().scanTick++;
@@ -1061,14 +1102,12 @@ async function scanModels() {
 // A diffusion model file the catalog does not know by name (renamed, or from elsewhere) joins every model whose
 // architecture it has: the server hashes its layer names (convert.Summary.Arch), the same for any format or name.
 // Its format picks the catalog row for the estimate (int8 / mixed / int4, a float one counts as the original).
-async function addRenamedModels(found) {
+function addRenamedModels(found, files) {
   for (const m of MOCK.models) for (const k of Object.keys(m.dit)) if (k.startsWith("file:")) delete m.dit[k];
   const known = new Set();
   for (const m of MOCK.models) for (const d of Object.values(m.dit)) [d.file, ...(d.alt || [])].forEach((f) => known.add(f));
   const names = (found.diffusion_models || []).filter((f) => !known.has(f));
   if (!names.length) return;
-  let files;
-  try { files = await api("GET", "/api/quant/files"); } catch { return; }
   for (const f of files || []) {
     if (f.kind !== "diffusion_models" || !names.includes(f.name) || !f.arch) continue;
     const cls = ["int8", "mixed", "int4"].includes(f.format) ? f.format : "original";
@@ -1218,6 +1257,7 @@ const speedKey = (m = model()) => `${HW().key || "cpu"}|${m.id}|${weightName(wei
 // Each key keeps the last 5 measures; the estimate takes their lower median, so one slow run (another program
 // using the card: home, Kontext on the GT 1030, 85 s/step instead of 41) does not double the next estimates.
 function learnedStep(m = model()) {
+  void S().learnTick; // localStorage is not reactive: this makes the estimate and the report follow new measures
   let v;
   try { v = (JSON.parse(localStorage.getItem(SPEED_KEY)) || {})[speedKey(m)]; } catch { return null; }
   if (v == null) return null;
@@ -1233,6 +1273,7 @@ function learnStep(perStep, est) {
   const k = speedKey();
   all[k] = [].concat(all[k] ?? []).concat(Math.round(base * 100) / 100).slice(-5);
   localStorage.setItem(SPEED_KEY, JSON.stringify(all));
+  S().learnTick++; // the estimate and the report read it again
 }
 
 function estimateSeconds() {
@@ -1835,6 +1876,16 @@ async function generate() {
   }
   // With the Go server the picture is never simulated: an engine that is off because config.json names files that
   // are not there starts with the picked files; any other problem is shown (home, 2026-12-19: a fake picture).
+  // A picked file the engine cannot read: say so and open the Quantization tab with it, instead of a load error.
+  const bad = [[ditPart(), "diffusion_models"], [tePart(), "text_encoders"], [clipPart(), "text_encoders"], [vaePart(), "vae"]]
+    .find(([p]) => needsConvert(p));
+  if (s.engine.server && bad) {
+    alert(`${fileName(bad[0])}: ${t("the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.")}`);
+    s.quant.source = `${bad[1]}/${fileName(bad[0])}`;
+    s.quant.target = "int8";
+    s.mode = "quant";
+    return;
+  }
   if (s.engine.server && !engineReady()) {
     if (s.engine.status !== "off" || sdcppNeeded()) return alert(engineText());
     if (missing().length) return downloadMissing();
@@ -2082,7 +2133,15 @@ async function watchEngine() {
       S().version = st.version || "";
       S().sdcpp = st.sdcpp || null;
       applyHardware(st);
-      if (first) await scanModels();
+      if (first) {
+        await scanModels();
+        // The first look picks a model whose files are all there, not Z-Image with crosses and an error at the top
+        // while klein and Anima lie complete in the folders (home, beta test 2026-12-19).
+        if (!modelComplete(model())) {
+          const m = MOCK.models.find(modelComplete);
+          if (m) S().model = m.id;
+        }
+      }
     } catch (e) {
       S().engine = { status: "off", error: "", server: false }; // a plain file server (no /api/): the mockup
     }
@@ -2317,7 +2376,10 @@ async function generateReal() {
     if (onGPU() && confirm(`${t("Generation failed")}: ${e.message}\n\n${t("The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.")}`)) {
       retryOnCPU = true;
     } else {
-      alert(`${t("Generation failed")}: ${e.message}`);
+      // "cannot load component from '<path>'": name the file and say what to do, not the parser's line and column.
+      const m = /cannot load component from '([^']+)'/.exec(e.message || "");
+      const why = m ? `${m[1].split(/[\\/]/).pop()}: ${t("the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.")}` : e.message;
+      alert(`${t("Generation failed")}: ${why}`);
     }
   } finally {
     currentJob = "";
@@ -2518,6 +2580,10 @@ async function runConvert() {
         await scanModels();
         const m = model(), w = weightList(m).find((k) => fileName(m.dit[k]) === j.output);
         if (w) S().weights = w;
+        const f = m.family, has = (list) => (list || []).some((x) => fileName(x) === j.output);
+        if (src.kind === "text_encoders" && has(fam().te)) S().te = Object.assign({}, S().te, { [f]: j.output });
+        else if (src.kind === "text_encoders" && has(fam().clip)) S().clip = Object.assign({}, S().clip, { [f]: j.output });
+        else if (src.kind === "vae" && has(fam().vae)) S().vae = Object.assign({}, S().vae, { [f]: j.output });
       }
     } else if (j && j.state === "failed") {
       alert(`${t("Conversion failed")}: ${j.error}`);

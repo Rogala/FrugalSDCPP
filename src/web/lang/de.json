@@ -289,5 +289,8 @@
   "Report a problem": "Problem melden",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "Öffnet ein GitHub-Issue mit diesem PC, dem Modell und dem Zustand der Engine; Sie können es vor dem Senden ändern.",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "Die Grafikkarten-Engine ist abgestürzt. Dieses Bild stattdessen auf dem Prozessor erstellen? Das ist langsamer, läuft aber auf jedem PC.",
-  "restarting the engine on the processor…": "Engine wird auf dem Prozessor neu gestartet…"
+  "restarting the engine on the processor…": "Engine wird auf dem Prozessor neu gestartet…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "die Engine kann diese Datei nicht lesen (NVFP4-Schichten). Wandeln Sie sie im Tab Quantization in int8 um; die neue Datei wird automatisch gewählt.",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "die Engine kann diese Datei nicht lesen. Wandeln Sie sie im Tab Quantization in int8 um und wählen Sie dann die neue Datei.",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "Diese Datei zuerst umwandeln: die Engine kann ihre NVFP4-Schichten nicht lesen."
 }

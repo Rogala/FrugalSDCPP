@@ -289,5 +289,8 @@
   "Report a problem": "报告问题",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "打开一个已填好本机、模型和引擎状态的 GitHub 问题，发送前可以修改。",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "显卡引擎出错。改用处理器生成这张图片吗？速度较慢，但在任何电脑上都能运行。",
-  "restarting the engine on the processor…": "正在用处理器重启引擎…"
+  "restarting the engine on the processor…": "正在用处理器重启引擎…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "引擎无法读取此文件（NVFP4 层）。请在 Quantization 选项卡中将其转换为 int8，新文件会自动选中。",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "引擎无法读取此文件。请在 Quantization 选项卡中将其转换为 int8，然后选择新文件。",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "请先转换此文件：引擎无法读取其中的 NVFP4 层。"
 }

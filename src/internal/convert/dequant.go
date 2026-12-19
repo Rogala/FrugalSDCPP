@@ -198,5 +198,10 @@ func Describe(path string) (Summary, error) {
 			s.Format = top + "+" + second
 		}
 	}
+	// NVFP4 layers are named even when they are few by size: stable-diffusion.cpp cannot load them, so the file has
+	// to be converted first (Comfy-Org's qwen_3_4b_fp8_mixed: 201 of 390 layers, beta test 2026-12-19).
+	if bytes["nvfp4"] > 0 && !strings.Contains(s.Format, "nvfp4") {
+		s.Format += "+nvfp4"
+	}
 	return s, nil
 }

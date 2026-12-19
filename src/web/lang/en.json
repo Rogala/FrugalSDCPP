@@ -289,5 +289,8 @@
   "Report a problem": "Report a problem",
   "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.": "Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.",
   "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.": "The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.",
-  "restarting the engine on the processor…": "restarting the engine on the processor…"
+  "restarting the engine on the processor…": "restarting the engine on the processor…",
+  "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.": "the engine cannot read this file (NVFP4 layers). Convert it to int8 on the Quantization tab; the new file is picked by itself.",
+  "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.": "the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.",
+  "Convert this file first: the engine cannot read its NVFP4 layers.": "Convert this file first: the engine cannot read its NVFP4 layers."
 }
