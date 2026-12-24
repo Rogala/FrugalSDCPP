@@ -2753,7 +2753,13 @@ function picturesTitle() {
 }
 const shownPicture = () => { const v = S().pics; return (v && v.list[v.cur]) || null; };
 const shownParams = () => readParameters((shownPicture() || {}).parameters);
-const shownSettings = () => { const p = shownParams(); return Object.keys(p).filter((k) => !["prompt", "negative"].includes(k)).map((k) => `${k}: ${p[k]}`).join(" · "); };
+// The settings of the shown picture as rows: name, value (user, 2026-12-24: one line of them was a heap).
+function shownSettings() {
+  const p = shownParams(), mode = MODES.find((m) => m.id === p.mode);
+  return [["Mode", mode ? t(mode.label) : p.mode], ["Model", p.model], ["LoRA", p.loras], ["Size", (p.size || "").replace("x", " × ")],
+    ["Steps", p.steps], ["CFG", p.cfg], ["Sampler", p.sampler], ["Scheduler", p.scheduler], ["Strength", p.strength], ["Seed", p.seed],
+    ["File", (shownPicture() || {}).file]].filter(([, v]) => v !== undefined && v !== "").map(([name, value]) => ({ name, value }));
+}
 async function showPicture(i) {
   const v = S().pics, p = v && v.list[i];
   if (!p) return;

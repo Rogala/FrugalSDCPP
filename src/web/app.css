@@ -155,6 +155,11 @@ dialog.pictures { width: min(1100px, 96vw); max-width: none; }
 .pic-frame { position: relative; flex: 3 1 420px; min-width: 0; display: flex; justify-content: center; align-items: center; }
 #allBig { max-width: 100%; max-height: 72vh; }
 .pic-info { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.pic-settings { margin: 0; display: table; width: 100%; border-collapse: collapse; } /* the names' column fits the longest one */
+.pic-settings > div { display: table-row; border: solid var(--line); border-width: 1px 0; }
+.pic-settings dt, .pic-settings dd { display: table-cell; padding: 4px 0; vertical-align: top; }
+.pic-settings dt { color: var(--muted); white-space: nowrap; padding-right: 14px; }
+.pic-settings dd { width: 100%; margin: 0; user-select: text; }
 .gallery:empty { display: none; }
 .thumb { position: relative; flex: none; }
 .thumb canvas { width: 76px; height: 76px; object-fit: cover; border-radius: 6px; border: 2px solid transparent; cursor: pointer; display: block; }

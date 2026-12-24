@@ -675,8 +675,9 @@
       <div class="pic-info">
         <p x-text="shownParams().prompt"></p>
         <p class="hint" x-show="shownParams().negative" x-text="t('Negative prompt') + ': ' + shownParams().negative"></p>
-        <p class="hint" x-text="shownSettings()"></p>
-        <p class="hint" x-text="(shownPicture() || {}).file"></p>
+        <dl class="pic-settings">
+          <template x-for="r in shownSettings()" :key="r.name"><div><dt x-text="t(r.name)"></dt><dd x-text="r.value"></dd></div></template>
+        </dl>
         <div class="row">
           <button class="primary" @click="useSettings(shownParams()); closePictures()" x-text="t('Use these settings')"></button>
           <button @click="if (shown) { asInput(shown.canvas); closePictures() }" x-text="t('To input')"></button>
