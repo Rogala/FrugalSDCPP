@@ -130,10 +130,10 @@ index e6d1a9e..0c7f756 100644
  }
  
 diff --git a/src/dgl/models/dit.cpp b/src/dgl/models/dit.cpp
-index 670a36b..974a080 100644
+index a536bdb..2f3a990 100644
 --- a/src/dgl/models/dit.cpp
 +++ b/src/dgl/models/dit.cpp
-@@ -375,6 +375,7 @@ namespace sd::dgl::models {
+@@ -400,6 +400,7 @@ namespace sd::dgl::models {
          params.force_ref_timestep_zero = options.force_ref_timestep_zero;
          UNetControls unet_controls;
          std::vector<ZImageControlInput> z_image_controls;
@@ -141,9 +141,9 @@ index 670a36b..974a080 100644
          if (sd_version_is_unet(version())) {
              if (step.compute_controls)
                  unet_controls = step.compute_controls(input, timesteps, condition);
-@@ -389,7 +390,10 @@ namespace sd::dgl::models {
+@@ -414,7 +415,10 @@ namespace sd::dgl::models {
          } else if (version() == VERSION_QWEN_IMAGE_2_1) {
-             params.extra = QwenImage21DiffusionExtra{&condition.c_token_types, step.qwen_prefix_id};
+             params.extra = QwenImage21DiffusionExtra{&condition.c_token_types, step.prefix_id};
          } else if (sd_version_is_anima(version())) {
 -            params.extra = AnimaDiffusionExtra{present(condition.c_t5_ids), present(condition.c_t5_weights)};
 +            for (const auto* binding : step.controls)
@@ -154,7 +154,7 @@ index 670a36b..974a080 100644
              params.extra = WanDiffusionExtra{present(options.vace_context), options.vace_strength, present(options.audio_embedding)};
          } else if (sd_version_is_hunyuan_video(version())) {
 diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
-index 2dcee9f..686589f 100644
+index b694792..1dc7140 100644
 --- a/src/dgl/models/model_runtime.cpp
 +++ b/src/dgl/models/model_runtime.cpp
 @@ -18,6 +18,7 @@
@@ -165,7 +165,7 @@ index 2dcee9f..686589f 100644
  #include "model/diffusion/animatediff.hpp"
  #include "model/diffusion/control.hpp"
  #include "model/diffusion/z_image.hpp"
-@@ -526,6 +527,7 @@ namespace sd::dgl::models {
+@@ -535,6 +536,7 @@ namespace sd::dgl::models {
      template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<::VAE>&, size_t*);
      template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<::ControlNet>&, size_t*);
      template bool ModelRuntime::register_runner_params(ModelComponent, const std::shared_ptr<ZImage::ControlNetRunner>&, size_t*);
@@ -593,7 +593,7 @@ index 0000000..46fc27f
 +
 +#endif  // __SD_MODEL_DIFFUSION_ANIMA_LLLITE_HPP__
 diff --git a/src/model/diffusion/model.hpp b/src/model/diffusion/model.hpp
-index 0297e73..2d00284 100644
+index 79d22ed..9439b80 100644
 --- a/src/model/diffusion/model.hpp
 +++ b/src/model/diffusion/model.hpp
 @@ -54,9 +54,20 @@ struct Flux3DiffusionExtra {

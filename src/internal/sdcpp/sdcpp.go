@@ -3,7 +3,9 @@
 package sdcpp
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +14,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -62,7 +66,7 @@ var Builds = map[string]Build{
 	"cuda12": {Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12)",
 		Page: "https://github.com/leejet/stable-diffusion.cpp/releases/tag/" + Tag,
 		Assets: []Asset{
-			{officialURL + "sd-master-da36a8e-bin-win-cuda12-x64.zip", "d8798dad2d6badc28f52ee4b8179df44e8cd70cd5bdb2610cb2f0dc7dca46d44", 444001533},
+			{officialURL + "sd-master-96eeca1-bin-win-cuda12-x64.zip", "dd602403ad2b1fd9a10971ddf87d6e21a7c5e3aaa756379d66620bac013eb639", 450309156},
 			{officialURL + "cudart-sd-bin-win-cu12-x64.zip", "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", 563452046},
 		}},
 	"vulkan": {Name: "vulkan", Title: "stable-diffusion.cpp for AMD and other cards (Vulkan, with the FrugalSDCPP patches), included"},
@@ -70,14 +74,62 @@ var Builds = map[string]Build{
 }
 
 // Tag is the stable-diffusion.cpp release every build is made from (also $SdTag in etc/setup.ps1).
-const Tag = "master-1266-da36a8e"
+const Tag = "master-1282-96eeca1"
 
 const officialURL = "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + Tag + "/"
 
 // Choose picks the build for this PC: CUDA for an NVIDIA card, Vulkan for an AMD card, else the processor.
-func Choose(hw hardware.Info) Build {
+// On Linux CUDA is used when it is in dir (the sdcpp folder); until then NVIDIA cards run on Vulkan, which comes with
+// FrugalSDCPP, and Better offers the CUDA build. So nobody waits for 1 GB before the first picture.
+func Choose(hw hardware.Info, dir string) Build { return choose(hw, dir, runtime.GOOS) }
+
+func choose(hw hardware.Info, dir, goos string) Build {
+	b := best(hw)
+	if goos != "windows" && b.Name == "cuda12" && !Installed(dir, b) {
+		return Builds["vulkan"]
+	}
+	return b
+}
+
+// Better is the build that is faster on this PC than the one Choose picks but has to be downloaded first; nil: none.
+func Better(hw hardware.Info, dir string) *Build {
+	b := best(hw)
+	if b.Name == choose(hw, dir, runtime.GOOS).Name || Installed(dir, b) || !b.Published() {
+		return nil
+	}
+	return &b
+}
+
+// linuxCUDA is our own build (etc/build-sdcpp-linux.sh, with etc/patches): stable-diffusion.cpp publishes no CUDA
+// build for Linux. It has code for every card from Maxwell (GTX 9xx) to Blackwell (RTX 50xx) and the CUDA runtime.
+var linuxCUDA = Build{Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12, with the FrugalSDCPP patches)",
+	Page: "https://github.com/Rogala/FrugalSDCPP/releases/tag/" + linuxCUDATag,
+	Assets: []Asset{{"https://github.com/Rogala/FrugalSDCPP/releases/download/" + linuxCUDATag +
+		"/sdcpp-linux-cuda-full-6024016a3261-linux-x64.tar.gz",
+		"23b2dfe4343ff7f075a56cabfbb94954d2cc127d92b1062f130c6c39547751cd", 978921963}}}
+
+// linuxCUDATag is a release of its own, so that new versions of FrugalSDCPP can go on using the same 1 GB archive.
+const linuxCUDATag = "linux-cuda-6024016a3261"
+
+func init() {
+	if runtime.GOOS == "windows" {
+		return // the CUDA archives in Builds are for Windows
+	}
+	b := linuxCUDA
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		b.Assets = nil
+	} else if u := os.Getenv("FRUGALSDCPP_CUDA_URL"); u != "" {
+		// To test the download before the archive is public; the size and the checksum stay the same.
+		b.Assets = []Asset{{u, b.Assets[0].SHA256, b.Assets[0].Size}}
+	}
+	Builds["cuda12"] = b
+}
+
+func best(hw hardware.Info) Build {
 	if g := hw.BestGPU(); g != nil {
-		if g.Vendor == "nvidia" {
+		// CUDA 12 needs compute capability 5.0 (Maxwell); Kepler and older cards get Vulkan. 0: unknown, so CUDA.
+		// So does a card whose driver is older than CUDA 12: Vulkan works there without an update.
+		if g.Vendor == "nvidia" && (g.Compute == 0 || g.Compute >= 5) && !g.OldDriver() {
 			return Builds["cuda12"]
 		}
 		return Builds["vulkan"]
@@ -173,7 +225,11 @@ func (d *Downloader) fetch(ctx context.Context, dir string, b Build) error {
 		if err := d.download(ctx, a, zipPath, before); err != nil {
 			return err
 		}
-		if err := unzip(zipPath, unpack); err != nil {
+		extract := unzip
+		if strings.HasSuffix(zipPath, ".tar.gz") {
+			extract = untar
+		}
+		if err := extract(zipPath, unpack); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(a.URL), err)
 		}
 		os.Remove(zipPath)
@@ -268,6 +324,63 @@ func checkFile(path string, a Asset) (bool, error) {
 		return false, err
 	}
 	return n == a.Size && strings.EqualFold(hex.EncodeToString(h.Sum(nil)), a.SHA256), nil
+}
+
+// untar unpacks a .tar.gz of a Linux build into dst: files and the links between the lib*.so names, all in one folder.
+// Anything that would land in or point to another folder is refused.
+func untar(src, dst string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean(h.Name)
+		if h.Typeflag == tar.TypeDir && name == "." {
+			continue
+		}
+		plain := func(s string) bool { return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\") }
+		if !plain(name) {
+			return fmt.Errorf("unsafe path in archive: %s", h.Name)
+		}
+		p := filepath.Join(dst, name)
+		switch h.Typeflag {
+		case tar.TypeSymlink:
+			if !plain(h.Linkname) {
+				return fmt.Errorf("unsafe link in archive: %s -> %s", h.Name, h.Linkname)
+			}
+			if err := os.Symlink(h.Linkname, p); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			// O_EXCL: never write through a link that is already there.
+			out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(out, tr)
+			if cerr := out.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unexpected entry in archive: %s", h.Name)
+		}
+	}
 }
 
 // unzip unpacks src into dst; entries that would land outside dst are refused.

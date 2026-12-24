@@ -3,7 +3,7 @@
 // ====================================================================== data
 // Mock data: replaced by /api/* calls once the orchestrator exists.
 // "ready": we can make the map from any picture (only Canny so far); the others need a ready map.
-const CN_TYPES_2602 = [
+const CN_TYPES = [
   { id: "canny", label: "Canny", ready: true }, { id: "hed", label: "HED", ready: false },
   { id: "depth", label: "Depth", ready: false }, { id: "pose", label: "Pose", ready: false },
   { id: "mlsd", label: "MLSD", ready: false }, { id: "scribble", label: "Scribble", ready: false },
@@ -24,42 +24,33 @@ const EDIT_CONTROL_TEXT = {
   depth: "The reference image is a depth map, near is bright: keep the same shapes and depth. Draw: ",
 };
 const EDIT_CONTROL = () => ({
-  file: "", label: "Built in: the map guides Edit (no extra file)", have: true, builtin: true, ramAddGB: 0, gb: 0, page: "",
+  file: "", label: "Built in: the map guides Edit (no extra file)", have: true, builtin: true, gb: 0,
   types: CN_TYPES_EDIT,
 });
-// "have" mirrors the office PC's work\models (2026-12-11); the orchestrator will scan the folders instead.
 const MOCK = {
   // "key" picks the row of each model's speed table. Office PC; home would be "cuda-gt1030", gpu 2 GB.
   hardware: { key: "cpu", cpu: "Intel i3-12100", threads: 8, ramGB: 16, gpu: null, vramGB: 0, backend: "CPU (AVX-VNNI)" },
   // Links go only to the official page of each file (decided 2026-12-10); the user downloads from there.
   // Pages checked on 2026-12-10 (all exist, all Apache-2.0 except TAE: MIT). FLUX.1-schnell is gated:
   // the user has to accept the terms on Hugging Face. The taef1 page is the one the taesd README points to.
+  // These are profiles of architectures, not a list of what can be used (user, 2026-12-24: nothing in the code is tied to
+  // our models or file names). A file gets one by what is inside it ("arch"), and only the starting steps, CFG, sampler
+  // and the time estimate come from it. Every file is picked by the person from the folders.
   // "role": what each model is for (user, 2026-12-12; doc/plan.md): shown next to its name in the model list.
   models: [
     {
       // Only Turbo: Z-Image (base) is not tested and was removed (user, 2026-12-11).
-      id: "z-image-turbo", name: "Z-Image Turbo", family: "z-image", role: "pictures and photos",
+      id: "z-image-turbo", name: "Z-Image Turbo", role: "pictures and photos",
       arch: "1f0b215800", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       // Official page of the original weights; our int8/mixed/int4 are made from them on the QUANTIZATION tab.
       page: "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-      dit: {
-        // "alt": the same weights under another name. Comfy-Org's int8_convrot has the same codes as ours
-        // (100 %, doc/sync.md); the office PC runs with it.
-        int8: { file: "z_image_turbo_sdengine_int8.safetensors", alt: ["z_image_turbo_int8_convrot.safetensors"], gb: 6.18, have: true },
-        mixed: { file: "z_image_turbo_sdengine_mixed.safetensors", gb: 4.17, have: true },
-        int4: { file: "z_image_turbo_sdengine_int4.safetensors", gb: 3.10, have: true },
-        // The official original for full quality (user, 2026-12-12): offered only when the file is in the folder.
-        // Its format (bf16, fp16 or fp8: some authors ship only fp16 or fp8) is read from the file name found;
-        // "alt" lists the other names it may come under. sd.cpp reads all three (fp8 as fp16 in RAM).
-        original: { file: "z_image_turbo_bf16.safetensors", gb: 12.3, have: false, original: true },
-      },
       // Catalog values measured on Z-Image Turbo (checklist items 1, 7-10, home and office, 2026-12-10):
       // every run used scheduler "discrete" ("simple" was never checked).
       // RAM of the sampling phase (model + activations, 512x512, CPU). The text encoder runs first and is freed,
       // so the job's peak is the larger phase (see ramPeak). int8 6.2 measured alone; mixed 4.4 and int4 3.4
       // from runs with ControlNet (7.65 / 6.66 GB minus 3.3) and LoRA (mixed 4.63 minus 0.2). Office, 2026-12-11.
       // bf16 not measured on the office PC (16 GB): file size plus the int8 activations.
-      ramGB: { int8: 6.2, mixed: 4.4, int4: 3.4, original: 12.5 }, cfg: 1, sampler: "euler", scheduler: "simple",
+      cfg: 1, sampler: "euler", scheduler: "simple",
       // RAM on top of the model: LoRA in "forward" mode (merge would double the model's RAM: 12.0 vs 6.3 GB).
       loraMode: "forward", ramLoraGB: 0.2,
       // Seconds per step at 512x512 by hardware and weights; other sizes scale with area^areaExp.
@@ -71,14 +62,14 @@ const MOCK = {
         // bf16 on the CPU not measured: x8 of int8, as klein (x8.9) and Anima (x7.3).
         "cpu": { int8: 11.9, int4: 12.9, mixed: 12.9, original: 95 },
         "cuda-gt1030": { int8: 25.4, int4: 12.6 },
-        "vulkan-gt1030": { int8: 21.7 },
+        // Vulkan int4 (home, 2026-12-20, UI of the unpacked .7z, preview on): 16.4 s/step; sd-cli without the
+        // preview 17.1, so the preview costs nothing there that can be measured.
+        "vulkan-gt1030": { int8: 21.7, int4: 16.4 },
       },
       // How the step time grows with the pixel count. CPU int8: 768x768 31.2 s/step = x2.47, 1024x1024 66.1 = x5.24
       // (1.12 / 1.20, so 1.17). GT 1030 through sd-server (home, stage 1): 768x512 39.2 (x1.54), 768x768 59.3
       // (x2.33), so 1.05; Vulkan at 768x768 (home, T2) 49.6 (x2.29), so 1.0.
       areaExp: { "cpu": 1.17, "cuda-gt1030": 1.05, "vulkan-gt1030": 1.0 },
-      // Weights picked the first time a PC is seen; the user can change them. int8 when not listed.
-      defaultWeights: { "cuda-gt1030": "int4" },
       // Step multipliers by hardware: CPU ControlNet int8 x1.55 (office, stage 1 step 5 through sd-server: 20.0 s/step
       // with the preview; T7 through sd-cli gave x1.77, but the pagefile was busy there), LoRA distill x1.22
       // (Booster 0.1: x1.06); GT 1030 ControlNet x1.62 (home, stage 1: 41.1 s/step), LoRA x1.1 (home, item 8).
@@ -90,29 +81,21 @@ const MOCK = {
       defaultSpeed: "normal",
       // Width and height must be multiples of "align"; "maxSide" is the largest side the model handles well.
       size: { align: 32, maxSide: 2048 },
-      // Default picture size by hardware: on the GT 1030 1024x1024 takes 105 s/step with CUDA (934 s per picture)
+      // Picture size a weak PC starts with (defaultSide): on the GT 1030 1024x1024 takes 105 s/step with CUDA (934 s per picture)
       // and Vulkan fails with ErrorDeviceLost (home, 2026-12-10); 768x768 works on both (home, T2: CUDA 497 s,
       // Vulkan 433 s). CPU 768 too: 1024 takes ~10 min per picture.
-      defaultSide: { "cpu": 768, "cuda-gt1030": 768, "vulkan-gt1030": 768 },
+      weakSide: 768,
     },
     {
       // FLUX.2 klein 4B, the distilled one (4 steps). Apache-2.0. Measured on the office CPU, 2026-12-11
       // (doc/notes-office.md): sd-cli, 512x512, 4 steps, seed 42, scheduler flux2, our int8 Qwen3 4B, flux2-vae.
-      id: "flux2-klein-4b", name: "FLUX.2 klein 4B", family: "flux2-klein", role: "editing",
+      id: "flux2-klein-4b", name: "FLUX.2 klein 4B", role: "editing",
       arch: "67d1fbd270", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-      dit: {
-        // From the official bf16 (7.75 GB, Comfy-Org split): int8 cosine 0.99996, PSNR of the picture 33.9 dB;
-        // mixed 0.9985 / 23.0 dB; int4 0.9939 / 17.7 dB (same scene, other small details).
-        int8: { file: "flux-2-klein-4b_sdengine_int8.safetensors", gb: 3.93, have: false },
-        mixed: { file: "flux-2-klein-4b_sdengine_mixed.safetensors", gb: 3.51, have: false },
-        int4: { file: "flux-2-klein-4b_sdengine_int4.safetensors", gb: 2.02, have: false },
-        original: { file: "flux-2-klein-4b.safetensors", gb: 7.75, have: false, original: true },
-      },
       // Peak of the whole run (the text encoder phase is about the same): int8 4.04, mixed 3.72, int4 3.42 GB;
       // 768x768 int8 4.29.
       // bf16 peak 7.6 GB (office CPU, with the pagefile busy).
-      ramGB: { int8: 4.0, mixed: 3.7, int4: 3.4, original: 7.6 }, cfg: 1, sampler: "euler", scheduler: "simple",
+      cfg: 1, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 0.2,
       // CPU int8 10.1 s/step (bf16: 89.7 through sd-cli, 103 through sd-server in the UI: 439 s per 512x512 picture,
       // office 2026-12-12), mixed 10.3, int4 11.5.
@@ -124,7 +107,6 @@ const MOCK = {
       // GT 1030 int4 at 1024x1024: 58.5 s/step, x5.85 of 512 (home, 2026-12-19: the estimate said 224 s, it took 333 s).
       // Up to 768 the card keeps up, past it the cost jumps, so one exponent cannot fit: measured points instead.
       areaPoints: { "cuda-gt1030": [[1, 1], [2.25, 1.99], [4, 5.85]] },
-      defaultWeights: { "cuda-gt1030": "int4" },
       // The prompt: klein's template is longer than Z-Image's, 6.3 s on the GT 1030 PC (Z-Image 2.4 s there).
       promptSec: { "cuda-gt1030": 6.3 },
       // No ControlNet for klein; LoRA not measured: the Z-Image factor. Edit: the reference picture's tokens join
@@ -139,7 +121,7 @@ const MOCK = {
       defaultSpeed: "normal",
       size: { align: 16, maxSide: 2048 },
       // GT 1030 int4 768x768: 119 s (home, K5).
-      defaultSide: { "cpu": 768, "cuda-gt1030": 768 },
+      weakSide: 768,
     },
     {
       // FLUX 3 Image Klein (Black Forest Labs, 5.6B; distilled: 16 steps, CFG 1). Edits from up to 10 reference
@@ -147,19 +129,11 @@ const MOCK = {
       // repository: we only link to the official page. BFL asks for a 9B prompt upsampler that sd.cpp does not have;
       // without it short prompts give plainer pictures. Office CPU, 2026-12-12 (doc/notes-office.md): sd-cli,
       // 512x512, 16 steps, seed 42, euler, discrete (shift 6.93 built in), our int8 Qwen3-VL 4B, flux2-vae.
-      id: "flux3-klein", name: "FLUX 3 klein", family: "flux3-klein", role: "editing, newer and slower",
+      id: "flux3-klein", name: "FLUX 3 klein", role: "editing, newer and slower",
       arch: "2b4d821b96", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://huggingface.co/black-forest-labs/flux-3-image-klein",
-      dit: {
-        // From the official bf16 (11.1 GB, BFL's Comfy repack): the picture int8 42.2 dB from bf16 (the same),
-        // mixed 27.4 dB, int4 23.4 dB (the same scene). The shared stream modulations stay int8 in mixed and int4.
-        int8: { file: "flux3-image-klein_sdengine_int8.safetensors", gb: 5.66, have: false },
-        mixed: { file: "flux3-image-klein_sdengine_mixed.safetensors", gb: 3.83, have: false },
-        int4: { file: "flux3-image-klein_sdengine_int4.safetensors", gb: 3.02, have: false },
-        original: { file: "flux3-image-klein-bf16.safetensors", gb: 11.1, have: false, original: true },
-      },
       // Peak of the whole run: int8 4.87, mixed 3.44, int4 2.78 GB; bf16 9.4 GB and the pagefile.
-      ramGB: { int8: 4.9, mixed: 3.4, int4: 2.8, original: 9.4 }, cfg: 1, sampler: "euler", scheduler: "simple",
+      cfg: 1, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 0.2,
       // CPU int8 9.26 s/step, mixed 10.43, int4 10.86; bf16 84.5 (nine times slower).
       // GT 1030 (home, 2026-12-12, CUDA, offload + VAE tiling): int4 9.39 (170 s, 4.2 GB RAM, 1.05 GB VRAM), mixed 12.28,
@@ -168,7 +142,6 @@ const MOCK = {
       secPerStep512: { "cpu": { int8: 9.26, mixed: 10.43, int4: 10.86, original: 84.5 },
         "cuda-gt1030": { int8: 18.74, mixed: 12.28, int4: 9.39, original: 16.79 } },
       areaExp: { "cpu": 1.0, "cuda-gt1030": 1.05 },
-      defaultWeights: { "cuda-gt1030": "int4" },
       promptSec: { "cuda-gt1030": 6 },
       // Edit: 20.67 s/step with one reference at 512x512 (x2.23); without the prompt upsampler an instruction edits
       // little (the sky turned blue, the street stayed wet): BFL's model wants the whole scene described.
@@ -179,33 +152,24 @@ const MOCK = {
       speeds: [{ id: "fast", label: "Fast", steps: 8 }, { id: "normal", label: "Normal", steps: 16 }, { id: "quality", label: "Quality", steps: 24 }],
       defaultSpeed: "normal",
       size: { align: 16, maxSide: 2048 },
-      defaultSide: { "cpu": 512, "cuda-gt1030": 512 },
+      weakSide: 512,
     },
     {
       // Mage-Flow Edit Turbo (Microsoft, MIT; 4B multimodal DiT, the Qwen3-VL 4B text encoder of FLUX 3 klein, its own
       // 128-channel VAE). Distilled for 4 steps, CFG 1. It also draws from a prompt alone. Office CPU, 2026-12-12
       // (doc/notes-office.md): sd-cli, 512x512, 4 steps, seed 42, euler, our int8 Qwen3-VL 4B (with the vision part).
-      id: "mage-flow-edit-turbo", name: "Mage-Flow Edit Turbo", family: "mage-flow", role: "editing, fast",
+      id: "mage-flow-edit-turbo", name: "Mage-Flow Edit Turbo", role: "editing, fast",
       arch: "c94ffbdd03", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://github.com/microsoft/Mage",
-      dit: {
-        // From the official bf16 (8.23 GB, Comfy-Org): int8 cosine 0.99996, mixed 0.9982, int4 0.9936. Edits at int8,
-        // mixed and int4 keep the same picture (a red coat on the same man and street).
-        int8: { file: "mage_flow_edit_turbo_sdengine_int8.safetensors", gb: 4.16, have: false },
-        mixed: { file: "mage_flow_edit_turbo_sdengine_mixed.safetensors", gb: 3.25, have: false },
-        int4: { file: "mage_flow_edit_turbo_sdengine_int4.safetensors", gb: 2.12, have: false },
-        original: { file: "mage_flow_edit_turbo_bf16.safetensors", gb: 8.23, have: false, original: true },
-      },
       // Peak of a Create run: int8 4.23, mixed 4.45, int4 2.36, bf16 7.94 GB (Edit bf16 8.27 and the pagefile). Edit: 4.97 for any
       // weights, the text encoder reads the picture with its vision part (the te ramGB below covers it).
-      ramGB: { int8: 4.2, mixed: 4.5, int4: 2.4, original: 7.9 }, cfg: 1, sampler: "euler", scheduler: "simple",
+      cfg: 1, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 0.2,
       // CPU Create: int8 3.67 s/step, mixed 3.89, int4 3.89; bf16 28.6 (eight times slower). 768x768 int8 8.99 (x2.45 for x2.25 pixels).
       secPerStep512: { "cpu": { int8: 3.67, mixed: 3.89, int4: 3.89, original: 28.6 },
         // GT 1030 (home, 2026-12-13, our CUDA, sd-cli): int4 3.69, mixed 5.07, int8 7.14 s/step; Create int4 22.7 s.
         "cuda-gt1030": { int8: 7.14, mixed: 5.07, int4: 3.69 } },
       areaExp: { "cpu": 1.1, "cuda-gt1030": 1.07 },
-      defaultWeights: { "cuda-gt1030": "int4" },
       // The prompt alone vs with the picture (Edit): GT 1030 3.6-4.5 s / 9.3 s.
       promptSec: { "cuda-gt1030": 4 }, promptEditSec: { "cpu": 5, "cuda-gt1030": 9.3 },
       // Edit: the reference picture's tokens join the sequence, 8.66 s/step at 512x512 (x2.36; mixed 9.27, int4 9.57);
@@ -219,7 +183,7 @@ const MOCK = {
       speeds: [{ id: "fast", label: "Fast", steps: 2 }, { id: "normal", label: "Normal", steps: 4 }, { id: "quality", label: "Quality", steps: 8 }],
       defaultSpeed: "normal",
       size: { align: 16, maxSide: 2048 },
-      defaultSide: { "cpu": 768 },
+      weakSide: 768,
     },
     {
       // FLUX.1 Kontext dev (Black Forest Labs, 12B; FLUX.1 [dev] non-commercial licence: we only link to the official
@@ -227,19 +191,11 @@ const MOCK = {
       // Not distilled: 20 steps, CFG 1, distilled guidance 2.5. The Alimama (Alibaba) turbo LoRA FLUX.1-Turbo-Alpha
       // keeps the same picture at 4-8 steps: the Fast and Normal speeds switch it on. Office CPU, 2026-12-13
       // (doc/notes-office.md): sd-cli, 512x512, euler + simple, T5-XXL int8 + CLIP-L.
-      id: "flux1-kontext-dev", name: "FLUX.1 Kontext dev", family: "flux1", role: "editing, best at big changes, slow",
+      id: "flux1-kontext-dev", name: "FLUX.1 Kontext dev", role: "editing, best at big changes, slow",
       arch: "1379528454", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev",
-      dit: {
-        // Ours here come from the Comfy-Org fp8_scaled repack (the bf16 one is gated): int8 cosine 0.99996, mixed
-        // 0.9984, int4 0.9936 against it. Home makes them from the bf16 original.
-        int8: { file: "flux1-kontext-dev_sdengine_int8.safetensors", gb: 11.98, have: false },
-        mixed: { file: "flux1-kontext-dev_sdengine_mixed.safetensors", gb: 10.55, have: false },
-        int4: { file: "flux1-kontext-dev_sdengine_int4.safetensors", gb: 6.06, have: false },
-        original: { file: "flux1-kontext-dev.safetensors", gb: 23.8, have: false, original: true },
-      },
       // Peak of an Edit run: int4 6.7 GB (7.8 with the turbo LoRA); int8 12.1 GB and the pagefile on 16 GB.
-      ramGB: { int8: 12.1, mixed: 10.7, int4: 6.2, original: 23.8 }, cfg: 1, guidance: 2.5, sampler: "euler", scheduler: "simple",
+      cfg: 1, guidance: 2.5, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 1.1,
       // CPU Create: int4 21.2 s/step; int8 21.0 (Edit 40.1 / 1.91). mixed and bf16 not measured (bf16: 24 GB, no 16 GB PC).
       secPerStep512: { "cpu": { int8: 21.0, mixed: 21.2, int4: 21.2, original: 170 },
@@ -250,36 +206,26 @@ const MOCK = {
       // GT 1030: the turbo LoRA (forward) 41.3 against 35.7 s/step, x1.16.
       slowdown: { "cpu": { controlnet: 1.91, lora: 1.35, edit: 1.91 }, "cuda-gt1030": { controlnet: 1.91, lora: 1.16, edit: 1.91 } },
       promptSec: { "cpu": 4.3, "cuda-gt1030": 6.6 },
-      defaultWeights: { "cpu": "int4", "cuda-gt1030": "int4" },
       edit: true,
       inpaintDenoise: 0.8, img2imgStrength: 0.75,
       // Edit int4 512x512: 4 steps + LoRA 248 s, 8 steps + LoRA 462-472 s, 20 steps without 840 s; 4 and 8 with the LoRA
       // look like 20 without it (kx-grid.png).
-      speeds: [{ id: "fast", label: "Fast", steps: 4, lora: "flux1-turbo-alpha.safetensors" },
-        { id: "normal", label: "Normal", steps: 8, lora: "flux1-turbo-alpha.safetensors" }, { id: "quality", label: "Quality", steps: 20 }],
-      defaultSpeed: "fast",
+      // The presets are for the model alone; with a turbo LoRA the person sets 4-8 steps in the counter.
+      speeds: [{ id: "fast", label: "Fast", steps: 12 }, { id: "normal", label: "Normal", steps: 20 }, { id: "quality", label: "Quality", steps: 28 }],
+      defaultSpeed: "normal",
       size: { align: 16, maxSide: 2048 },
-      defaultSide: { "cpu": 512 },
+      weakSide: 512,
     },
     {
       // Anima Turbo v1.2 (CircleStone Labs and Comfy Org; 2B anime DiT on Cosmos-Predict2, Qwen3 0.6B text encoder,
       // Qwen-Image VAE). Non-commercial license: we only link to the official page. Distilled: CFG 1, 8-12 steps.
       // Office CPU, 2026-12-12 (doc/notes-office.md): sd-cli, 512x512, 8 steps, seed 42, euler, discrete.
       controlStrength: 1, // LLLite: 1.0 is the trained strength
-      id: "anima-turbo", name: "Anima Turbo", family: "anima", role: "anime and illustrations",
+      id: "anima-turbo", distilled: true, name: "Anima Turbo", role: "anime and illustrations",
       arch: "641b8eaf80", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://huggingface.co/circlestone-labs/Anima",
-      dit: {
-        // From the official bf16 (4.18 GB): int8 cosine 0.99998, the picture 25.7 dB from bf16 (the same picture);
-        // mixed 0.9993 / 14.5 dB, int4 0.9964 / 12.9 dB: other pose, same quality. The adaLN layers stay int8 in
-        // mixed and int4: in int4 they washed the colors out (anima-grid-noadaln.png).
-        int8: { file: "anima-turbo-v1.2_sdengine_int8.safetensors", gb: 2.25, have: false },
-        mixed: { file: "anima-turbo-v1.2_sdengine_mixed.safetensors", gb: 1.78, have: false },
-        int4: { file: "anima-turbo-v1.2_sdengine_int4.safetensors", gb: 1.37, have: false },
-        original: { file: "anima-turbo-v1.2.safetensors", gb: 4.18, have: false, original: true },
-      },
       // Peak of the whole run: int8 2.21, mixed and int4 2.02 GB (bf16: 4.03 GB, 34.2 s/step); 768x768 int8 4.31.
-      ramGB: { int8: 2.2, mixed: 2.0, int4: 2.0, original: 4.0 }, cfg: 1, sampler: "euler", scheduler: "simple",
+      cfg: 1, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 0.2,
       // CPU int8 4.69 s/step, mixed 4.96, int4 5.32 (bf16 34.2, seven times slower).
       // GT 1030 (home, A8, sd-cli, CUDA, --offload-to-cpu): int8 7.12, mixed 5.47, int4 4.16, bf16 5.62 (int8 is the
@@ -288,7 +234,6 @@ const MOCK = {
         "cuda-gt1030": { int8: 7.12, mixed: 5.47, int4: 4.16, original: 5.62 } },
       // 768x768 int8: 12.41 s/step = x2.65 for x2.25 pixels. GT 1030: int4 10.36 (x2.49), int8 16.18 (x2.27), so 1.07.
       areaExp: { "cpu": 1.2, "cuda-gt1030": 1.07 },
-      defaultWeights: { "cuda-gt1030": "int4" },
       promptSec: { "cuda-gt1030": 0.7 },
       // No ControlNet: Anima's ControlNet-LLLite (kohya-ss) is not in sd.cpp. LoRA: Aesthetic + turbo LoRA
       // 6.16 s/step against 4.62 without (sd-cli, merge mode); GT 1030 8.64 against 7.12 (forward).
@@ -297,20 +242,16 @@ const MOCK = {
       speeds: [{ id: "fast", label: "Fast", steps: 6 }, { id: "normal", label: "Normal", steps: 8 }, { id: "quality", label: "Quality", steps: 12 }],
       defaultSpeed: "normal",
       size: { align: 16, maxSide: 1536 },
-      defaultSide: { "cpu": 768 },
+      weakSide: 768,
     },
     {
       // Anima Aesthetic v1.1: the fine-tuned full model, 30-50 steps at CFG 4-5 (author). With the official turbo LoRA
       // it works like Turbo at CFG 1 and 8 steps. 512x512, 30 steps, CFG 4: 9.03 s/step, 294 s (office CPU int8).
       controlStrength: 1, // LLLite: 1.0 is the trained strength
-      id: "anima-aesthetic", name: "Anima Aesthetic", family: "anima", role: "anime, slower and more detailed",
+      id: "anima-aesthetic", name: "Anima Aesthetic", role: "anime, slower and more detailed",
       arch: "641b8eaf80", // layer hash (convert.Summary.Arch): a renamed file of this model is found by it
       page: "https://huggingface.co/circlestone-labs/Anima",
-      dit: {
-        int8: { file: "anima-aesthetic-v1.1_sdengine_int8.safetensors", gb: 2.25, have: false },
-        original: { file: "anima-aesthetic-v1.1.safetensors", gb: 4.18, have: false, original: true },
-      },
-      ramGB: { int8: 2.2, original: 4.0 }, cfg: 4, sampler: "euler", scheduler: "simple",
+      cfg: 4, sampler: "euler", scheduler: "simple",
       loraMode: "forward", ramLoraGB: 0.2,
       // At CFG 1 (the estimate doubles it above 1): 4.62 s/step; 9.03 at CFG 4.
       // bf16: the Turbo number (same network, 34.2 s/step).
@@ -323,196 +264,19 @@ const MOCK = {
       speeds: [{ id: "fast", label: "Fast", steps: 20 }, { id: "normal", label: "Normal", steps: 30 }, { id: "quality", label: "Quality", steps: 40 }],
       defaultSpeed: "normal",
       size: { align: 16, maxSide: 1536 },
-      defaultSide: { "cpu": 768 },
+      weakSide: 768,
+    },
+    {
+      // Any other architecture: neutral settings to start from.
+      id: "other", name: "", generic: true, page: "", cfg: 1, sampler: "euler", scheduler: "simple", loraMode: "forward", ramLoraGB: 0.2,
+      secPerStep512: { "cpu": { int8: 12 } }, slowdown: { "cpu": { controlnet: 1.6, lora: 1.2, edit: 2 } },
+      inpaintDenoise: 0.8, img2imgStrength: 0.75,
+      speeds: [{ id: "fast", label: "Fast", steps: 8 }, { id: "normal", label: "Normal", steps: 20 }, { id: "quality", label: "Quality", steps: 30 }],
+      defaultSpeed: "normal",
+      size: { align: 16, maxSide: 2048 },
+      weakSide: 512,
     },
   ],
-  // Parts shared by every model of a family: the model alone cannot generate anything.
-  families: {
-    "z-image": {
-      te: [
-        // "ours": made on the QUANTIZATION tab from the official weights at "page". The int8 TE is made from the
-        // bf16 original (SHA-256 7dcebc37...), not from fp8_mixed (user, 2026-12-11).
-        // ramGB: peak of the text encoder phase (int8 4.3 measured: int4 runs peak there; fp8 not measured: its size).
-        { file: "qwen_3_4b_sdengine_int8.safetensors", label: "int8", gb: 4.42, ramGB: 4.3, have: true, ours: true, page: "https://huggingface.co/Qwen/Qwen3-4B" },
-        { file: "qwen_3_4b_fp8_mixed.safetensors", label: "fp8", gb: 5.63, have: true, page: "https://huggingface.co/Comfy-Org/z_image_turbo" },
-        // Comfy-Org "qwen_3_4b_fp4_mixed" (3.48 GB) is left out: sd.cpp cannot read it (nvfp4 layers with
-        // weight_scale_2, see doc/notes.md), so it must not be offered (Turbo list T6, 2026-12-11).
-      ],
-      vae: [
-        // decode512: seconds to decode a 512x512 picture by hardware (grows with the pixel count: CPU 16.1 s at 512,
-        // 66 s at 1024); buf512: its working memory in GB at 512x512 (CPU 1.66, 6.66 at 1024). GT 1030 values are
-        // a quarter of the 1024x1024 decode, so large pictures are right: VAE 85.6 s / 4 (19.9 s measured at 512),
-        // TAE 14.3 s / 4 (1.4 s at 512; home, T5). TAE on CPU: 1.7 s at 512, 5.7 s at 1024, buffer 0.48 GB.
-        // decodeExp: the decode grows with area^decodeExp. GT 1030 with tiling (home, stage 1): 15.6 s at 512,
-        // 25.8 at 768x512, 43.2 at 768, 85.6 at 1024 (T5), so 1.23; TAE there 2.6 s at 512, 14.3 at 1024. CPU: 1.
-        // encode512: seconds to encode a 512x512 starting picture (IMG2IMG, Inpaint, Outpaint, the ControlNet hint).
-        // FLUX VAE: CPU 7.7-8.1 s (office), GT 1030 7.3-7.5 s (home), 11.1 / 11.9 s at 768x512 (stage 1). TAE not
-        // measured: half its decode (the CPU ratio of the full VAE).
-        // "tae": the live preview decodes every step with it. preview512: what that adds to a step at 512x512:
-        // CPU 1.5 s (13.2-14.0 s/step with it, 11.9 without), GT 1030 1.2 s (26.6 / 25.4; stage 1).
-        { file: "ae.safetensors", label: "FLUX VAE", gb: 0.34, have: true, page: "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
-          decode512: { "cpu": 16.1, "cuda-gt1030": 15.6 }, decodeExp: { "cuda-gt1030": 1.23 },
-          encode512: { "cpu": 7.7, "cuda-gt1030": 7.4 }, buf512: 1.66 },
-        { file: "taef1.safetensors", label: "TAE (fast, lower quality)", gb: 0.01, have: true, page: "https://huggingface.co/madebyollin/taef1",
-          decode512: { "cpu": 1.7, "cuda-gt1030": 2.6 }, decodeExp: { "cuda-gt1030": 1.23 }, buf512: 0.48, tae: true,
-          preview512: { "cpu": 1.5, "cuda-gt1030": 1.2 } },
-      ],
-      // A Union model holds several control types; "ready" means we have its preprocessor.
-      // Union 2.1 (Apache-2.0): canny, HED, depth, pose, MLSD; the 2601/2602 builds add scribble and gray.
-      // It also has an inpaint mode (control image + mask + the image to repaint). "lite" is 2.02 GB instead of 6.71.
-      controlnet: [
-        {
-          // Ours: made with "FrugalSDCPP convert -mode int8" from the full 2602 file (home, item 10):
-          // the same picture as bf16 (PSNR 41.6 dB), RAM +3.3 GB instead of +6.4.
-          file: "Z-Image-Turbo-Fun-Controlnet-Union-2.1_sdengine_int8.safetensors", label: "Fun Controlnet Union 2.1 int8 (ours)", gb: 3.36,
-          have: true, ours: true, ramAddGB: 3.3,
-          page: "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1", types: CN_TYPES_2602,
-        },
-        // "lite-2602-8steps" (2.02 GB) is left out: on the CPU it gave a picture covered with grid artifacts
-        // through our DGL graph, and it is bf16, so slower than our int8 (32.9 vs 22.3 s/step). Office, T7, 2026-12-11.
-        {
-          file: "Z-Image-Turbo-Fun-Controlnet-Union-2.1-2602-8steps.safetensors", label: "Fun Controlnet Union 2.1 (bf16)", gb: 6.71, have: false, ramAddGB: 6.4,
-          page: "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1", types: CN_TYPES_2602,
-        },
-      ],
-    },
-    "flux2-klein": {
-      // The same Qwen3 4B as Z-Image: our int8 (from the bf16 original) works for klein too (office, 2026-12-11).
-      te: [
-        { file: "qwen_3_4b_sdengine_int8.safetensors", label: "int8", gb: 4.42, ramGB: 4.3, have: true, ours: true, page: "https://huggingface.co/Qwen/Qwen3-4B" },
-      ],
-      // FLUX.2 has its own VAE (32 latent channels): taef1 cannot read them, taef2 (MIT) can.
-      // CPU, klein int8 512x512 (2026-12-12): VAE decode 15.9 s (35.9 s at 768x768), encode 7.4 s;
-      // taef2 decode 1.8 s, the picture 28.8 dB from the VAE one; its preview costs ~3 s per step.
-      // fal's FLUX.2-Tiny-AutoEncoder is another layout (tiny_vae.* + extra layers): sd.cpp cannot load it.
-      // BFL's small decoder (same encoder, decoder 28M instead of 50M params): decode 9.8 s instead of 17.1 s on CPU
-      // at 512x512, the picture 33.8 dB from the full one (2026-12-12). First, so it is the default when present.
-      // GT 1030 (home, K5, with tiling): small decoder 10.9 s at 512, 30.0 s at 768 (so decodeExp 1.25), full 15.7 s;
-      // encode 7.3 s (11.8 at 768x512); taef2 preview +1.3 s per step.
-      vae: [
-        { file: "full_encoder_small_decoder.safetensors", label: "FLUX.2 small decoder", gb: 0.25, have: false,
-          page: "https://huggingface.co/black-forest-labs/FLUX.2-small-decoder",
-          decode512: { "cpu": 9.8, "cuda-gt1030": 10.9 }, decodeExp: { "cuda-gt1030": 1.25 },
-          encode512: { "cpu": 7.6, "cuda-gt1030": 7.3 }, buf512: 1.66 },
-        { file: "flux2-vae.safetensors", label: "FLUX.2 VAE", gb: 0.34, have: true, page: "https://huggingface.co/Comfy-Org/flux2-klein-4B",
-          decode512: { "cpu": 15.9, "cuda-gt1030": 15.7 }, decodeExp: { "cuda-gt1030": 1.25 },
-          encode512: { "cpu": 7.4, "cuda-gt1030": 7.3 }, buf512: 1.66 },
-        { file: "taef2.safetensors", label: "TAE (fast, lower quality)", gb: 0.01, have: true, page: "https://huggingface.co/madebyollin/taef2",
-          decode512: { "cpu": 1.8 }, buf512: 0.48, tae: true, preview512: { "cpu": 3.0, "cuda-gt1030": 1.3 } },
-      ],
-      controlnet: [EDIT_CONTROL()],
-    },
-    "flux3-klein": {
-      // Qwen3-VL 4B (Apache-2.0): our int8 from the bf16 in BFL's repack (8.88 GB -> 4.84 GB); the prompt ~2 s.
-      te: [
-        { file: "qwen3vl_4b_sdengine_int8.safetensors", label: "int8", gb: 4.84, ramGB: 4.9, have: false, ours: true,
-          page: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct" },
-        // The bf16 original from BFL's repack (the source of our int8); ramGB not measured: its size.
-        { file: "qwen3vl_4b_bf16.safetensors", label: "bf16", gb: 8.88, have: false,
-          page: "https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy" },
-      ],
-      // The FLUX.2 VAE (BFL's own): decode 17.2 s at 512x512 on the CPU, encode 8.3 s. BFL's small decoder works too:
-      // 9.5 s, the picture 33.6 dB from the full one; first, so it is the default when present.
-      // GT 1030 (home): small decoder 11.0 s, full 15.7 s, encode 7.4 s, taef2 preview +1.4 s per step.
-      vae: [
-        { file: "full_encoder_small_decoder.safetensors", label: "FLUX.2 small decoder", gb: 0.25, have: false,
-          page: "https://huggingface.co/black-forest-labs/FLUX.2-small-decoder",
-          decode512: { "cpu": 9.5, "cuda-gt1030": 11.0 }, decodeExp: { "cuda-gt1030": 1.25 },
-          encode512: { "cpu": 8.3, "cuda-gt1030": 7.4 }, buf512: 1.66 },
-        { file: "flux2-vae.safetensors", label: "FLUX.2 VAE", gb: 0.34, have: true, page: "https://huggingface.co/black-forest-labs/flux-3-image-klein",
-          decode512: { "cpu": 17.2, "cuda-gt1030": 15.7 }, decodeExp: { "cuda-gt1030": 1.25 },
-          encode512: { "cpu": 8.3, "cuda-gt1030": 7.4 }, buf512: 1.66 },
-        { file: "taef2.safetensors", label: "TAE (fast, lower quality)", gb: 0.01, have: true, page: "https://huggingface.co/madebyollin/taef2",
-          decode512: { "cpu": 1.8 }, buf512: 0.48, tae: true, preview512: { "cpu": 3.0, "cuda-gt1030": 1.4 } },
-      ],
-      controlnet: [EDIT_CONTROL()],
-    },
-    "flux1": {
-      // FLUX.1 takes two text encoders: T5-XXL (--t5xxl) and CLIP-L (--clip_l). Our T5 int8: 5.03 GB from the fp16
-      // (cosine 0.99996), the token table kept in float.
-      teFlag: "t5xxl",
-      controlnet: [],
-      te: [
-        { file: "t5xxl_sdengine_int8.safetensors", label: "T5-XXL int8", gb: 5.03, ramGB: 5.1, have: false, ours: true,
-          page: "https://huggingface.co/comfyanonymous/flux_text_encoders" },
-        { file: "t5xxl_fp16.safetensors", label: "T5-XXL fp16", gb: 9.79, ramGB: 9.8, have: false,
-          page: "https://huggingface.co/comfyanonymous/flux_text_encoders" },
-      ],
-      clip: [
-        { file: "clip_l.safetensors", label: "CLIP-L", gb: 0.25, have: false, page: "https://huggingface.co/comfyanonymous/flux_text_encoders" },
-      ],
-      // The FLUX.1 VAE: decode ~16 s at 512x512 on the CPU. taef1 (MIT) is FLUX.1's TAE, for the live preview.
-      vae: [
-        { file: "ae.safetensors", label: "FLUX.1 VAE", gb: 0.33, have: false, page: "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
-          decode512: { "cpu": 16, "cuda-gt1030": 15.7 }, encode512: { "cpu": 9, "cuda-gt1030": 7.3 }, buf512: 1.0 },
-        { file: "taef1.safetensors", label: "TAE (fast, lower quality)", gb: 0.01, have: false, page: "https://github.com/madebyollin/taesd",
-          // Its preview frame through sd-server: 2.9 s (UI Edit int4 + LoRA, 4 steps: sampling 230.5 s against 218.8 in
-          // sd-cli without it), under half a 55 s step, so on by default.
-          // GT 1030: 1.16 s a frame (home, UI).
-          decode512: { "cpu": 0.5 }, buf512: 0.2, tae: true, preview512: { "cpu": 2.9, "cuda-gt1030": 1.16 } },
-      ],
-    },
-    "mage-flow": {
-      // The text encoder of FLUX 3 klein: Qwen3-VL 4B. Edit needs its vision part (both files below have it).
-      te: [
-        { file: "qwen3vl_4b_sdengine_int8.safetensors", label: "int8", gb: 4.84, ramGB: 4.9, have: false, ours: true,
-          page: "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct" },
-        { file: "qwen3vl_4b_bf16.safetensors", label: "bf16", gb: 8.88, have: false,
-          page: "https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy" },
-      ],
-      // Mage-VAE (128 latent channels): decode 1.6 s at 512x512 on the CPU (3.3 s at 768x768), encode 1.1 s.
-      vae: [
-        { file: "mage_flow_vae_bf16.safetensors", label: "Mage-VAE", gb: 0.35, have: false, page: "https://huggingface.co/Comfy-Org/Mage-Flow",
-          // GT 1030: decode 2.0-2.2 s, a preview frame 0.94 s through the UI (under half an int4 step).
-          decode512: { "cpu": 1.6, "cuda-gt1030": 2.2 }, encode512: { "cpu": 1.1 }, buf512: 0.26,
-          preview512: { "cpu": 2.2, "cuda-gt1030": 0.94 } },
-      ],
-      // No TAE exists for Mage-VAE and sd.cpp has no latent-to-colour projection for it, but the VAE itself is cheap:
-      // the live preview is decoded by it (sd-server preview mode "vae"), full quality. CPU int8 512x512, 4 steps:
-      // sd-cli 15.0 s sampling without the preview, 20.8 s with it (1.4 s a frame); through the UI (sd-server, the frame
-      // sent as PNG) 16.6 s and 25.5 s, the same seed: 2.2 s a frame. The final picture is the same.
-      previewVae: true,
-      controlnet: [EDIT_CONTROL()],
-    },
-    "anima": {
-      // Qwen3 0.6B Base, bf16 (1.19 GB): small enough to keep as it is; the prompt takes ~1 s on the CPU.
-      te: [
-        { file: "qwen_3_06b_base.safetensors", label: "bf16", gb: 1.19, ramGB: 1.2, have: false, page: "https://huggingface.co/circlestone-labs/Anima" },
-      ],
-      // Qwen-Image VAE (16 channels, the Wan 2.1 one). CPU 512x512: decode 20.0 s (45.7 s at 768x768), encode 12.8 s
-      // (19.0 s at 768x512). UI checks (int8, preview on, 2026-12-12): Create 512 88 s, IMG2IMG 0.75 and Inpaint 0.8
-      // 92 s, Outpaint 768x512 155 s; the estimate with these numbers: 88 / 93 / 155 s.
-      // taew2_1 (MIT): decode 3.5 s, the picture 27.6 dB from the VAE one. Its live preview cost 3.5 s per step (UI,
-      // 512x512 int8: 8.2 s/step with it, 4.69 without); etc/patches/tae-preview-half.patch decodes the preview from
-      // a 2x2-averaged latent (a 256x256 frame): 0.9 s per step (sd-cli, 4 steps 23.0 s against 19.5 without;
-      // office, 2026-12-12), so the preview is on by default on the CPU.
-      vae: [
-        { file: "qwen_image_vae.safetensors", label: "Qwen-Image VAE", gb: 0.25, have: false, page: "https://huggingface.co/circlestone-labs/Anima",
-          // GT 1030 (home, A8, with tiling): decode 17.9 s (768x768 50.3 s, so decodeExp 1.27), encode 11.0 s.
-          decode512: { "cpu": 20.0, "cuda-gt1030": 17.9 }, decodeExp: { "cuda-gt1030": 1.27 },
-          encode512: { "cpu": 12.8, "cuda-gt1030": 11.0 }, buf512: 1.66 },
-        // GT 1030: as the VAE 6.1 s; its preview through sd-server cost 6.7 s per step before the half-size patch, more
-        // than an int4 step (home to measure it again).
-        { file: "taew2_1.safetensors", label: "TAE (fast, lower quality)", gb: 0.02, have: false, page: "https://github.com/madebyollin/taehv",
-          decode512: { "cpu": 3.5, "cuda-gt1030": 6.1 }, buf512: 0.48, tae: true, preview512: { "cpu": 0.9, "cuda-gt1030": 0.83 } },
-      ],
-      // ControlNet-LLLite (kohya-ss, through our sd.cpp patch etc/patches/anima-lllite.patch; Comfy-Org repackage,
-      // the same non-commercial licence as Anima). One file per control type; the files are 8-23 MB.
-      // CPU int8 512x512 (office, 2026-12-12): pose (q, k, v) 6.51 s/step against 4.94 without (x1.32), lineart (q only)
-      // 4.80 (no slowdown); +0.1 GB RAM. Lineart takes white lines on black, as our Canny makes them.
-      controlnet: [
-        { file: "anima-lllite-lineart-1.safetensors", label: "LLLite lineart", gb: 0.008, have: false, ramAddGB: 0.1, slowdown: 1.0,
-          page: "https://huggingface.co/Comfy-Org/Anima-LLLite", types: [{ id: "canny", label: "Lineart", ready: true }] },
-        { file: "anima-lllite-pose-1.safetensors", label: "LLLite pose", gb: 0.023, have: false, ramAddGB: 0.1, slowdown: 1.32,
-          page: "https://huggingface.co/Comfy-Org/Anima-LLLite", types: [{ id: "pose", label: "Pose", ready: false }] },
-        { file: "anima-lllite-depth-1.safetensors", label: "LLLite depth", gb: 0.008, have: false, ramAddGB: 0.1, slowdown: 1.0,
-          page: "https://huggingface.co/Comfy-Org/Anima-LLLite", types: [{ id: "depth", label: "Depth", ready: false }] },
-        { file: "anima-lllite-scribble-1.safetensors", label: "LLLite scribble", gb: 0.008, have: false, ramAddGB: 0.1, slowdown: 1.0,
-          page: "https://huggingface.co/Comfy-Org/Anima-LLLite", types: [{ id: "scribble", label: "Scribble", ready: false }] },
-      ],
-    },
-  },
-
   // Every sampler and scheduler sd.cpp takes (src/core/option_types.cpp); every model starts with euler + simple
   // (user, 2026-12-12). Not every pair suits every model: "karras" leaves a dot pattern on Z-Image Turbo (home, T4).
   // "llada_image" is left out: it is for LLaDA, a text-diffusion model, not for pictures.
@@ -521,37 +285,6 @@ const MOCK = {
     "dpm++2m_sde", "dpm++2m_sde_bt", "lms"],
   schedulers: ["discrete", "karras", "exponential", "ays", "gits", "sgm_uniform", "simple", "smoothstep", "kl_optimal",
     "lcm", "bong_tangent", "ltx2", "logit_normal", "flux2", "flux", "beta"],
-  // LoRAs found in the LoRA folders, with the strength their authors recommend (home, item 8).
-  loras: {
-    "z-image": [
-      { file: "z_image_turbo_distill_patch_lora_bf16.safetensors", label: "Distill patch", strength: 1.0, have: true,
-        page: "https://huggingface.co/Comfy-Org/z_image_turbo" },
-      { file: "Turbo_Booster_v1-fp16.safetensors", label: "Turbo Booster v1", strength: 0.1, have: true,
-        page: "https://huggingface.co/aifeifei798/Z-Image-Turbo-Booster-v1" },
-    ],
-    // For Anima Aesthetic and Base: CFG 1 and 8 steps instead of CFG 4 and 30 (author's recommendation).
-    // Alimama (Alibaba) FLUX.1-Turbo-Alpha: the Fast and Normal speeds of Kontext switch it on by themselves.
-    "flux1": [
-      { file: "flux1-turbo-alpha.safetensors", label: "Turbo Alpha (Alimama)", strength: 1.0, have: false, models: ["flux1-kontext-dev"],
-        page: "https://huggingface.co/alimama-creative/FLUX.1-Turbo-Alpha" },
-    ],
-    "anima": [
-      // "models": only these models use it; it is taken off when another model is picked (home, A8: it stayed on Turbo).
-      { file: "anima-turbo-lora-v0.2.safetensors", label: "Turbo LoRA v0.2", strength: 1.0, have: false, models: ["anima-aesthetic"],
-        page: "https://huggingface.co/circlestone-labs/Anima-Official-LoRAs" },
-    ],
-  },
-  // Files the converter can read, found in the model folders.
-  sources: [
-    { path: "diffusion_models/z_image_turbo_bf16.safetensors", name: "z_image_turbo_bf16", kind: "Diffusion model", format: "bf16", sizeGB: 12.3, where: "models", layers: 240 },
-    { path: "text_encoders/qwen_3_4b.safetensors", name: "qwen_3_4b", kind: "Text encoder", format: "bf16", sizeGB: 8.0, where: "models", layers: 252 },
-    { path: "text_encoders/qwen_3_4b_fp8_mixed.safetensors", name: "qwen_3_4b_fp8_mixed", kind: "Text encoder", format: "fp8", sizeGB: 5.6, where: "models", layers: 252 },
-  ],
-  converted: [
-    { path: "diffusion_models/z_image_turbo_sdengine_int8.safetensors", name: "z_image_turbo_sdengine_int8" },
-    { path: "diffusion_models/z_image_turbo_int8_convrot.safetensors", name: "z_image_turbo_int8_convrot (Comfy-Org)" },
-    { path: "text_encoders/qwen_3_4b_sdengine_int8.safetensors", name: "qwen_3_4b_sdengine_int8" },
-  ],
 };
 
 // Size ratios measured on Z-Image Turbo: bf16 12.3 GB -> int8 6.18, mixed 4.17, int4 3.10 GB.
@@ -581,10 +314,9 @@ const GENERATE_LABEL = { create: "Generate", img2img: "Generate", edit: "Edit", 
 
 // Saved in localStorage and shared with the separate dock window.
 const PERSIST = [
-  "theme", "dock", "lang", "backend", "threads", "weights", "weightsBy", "vaeTiling", "livePreview", "hwKey",
-  "dirModels", "dirLoras", "dirExtra", "dirOutput", "format",
+  "theme", "bigger", "dock", "lang", "backend", "weights", "vaeTilingBy", "livePreview", "hwKey", "pcTest",
   "mode", "sub", "prompt", "model", "speed", "ratio", "portrait", "side", "custom", "count", "seed", "seedMode", "negative",
-  "styles", "loras", "steps", "cfg", "sampler", "scheduler", "img2img", "inpaint", "outpaint", "quant", "te", "clip", "vae", "cnModel", "loaderOpen",
+  "styles", "loras", "steps", "cfg", "sampler", "scheduler", "img2img", "inpaint", "outpaint", "quant", "te", "clip", "vae", "tae", "taeDecode", "cnModel", "loaderOpen",
 ];
 // Shared with the dock window: everything except where the dock is (that belongs to each window);
 // images are shared but not saved.
@@ -637,33 +369,36 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ====================================================================== store
 function defaults() {
-  const m = MOCK.models[0];
+  const m = MOCK.models.find((x) => x.generic);
   return {
-    theme: "dark", dock: "right", lang: browserLang(), hw: null, hwKey: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
-    backend: "auto", threads: MOCK.hardware.threads, weights: "int8", weightsBy: {},
+    theme: "dark", bigger: 0, dock: "right", lang: browserLang(), hw: null, hwKey: "", offerLater: false, pcTest: {}, live: null, driver: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
+    threads: 0, weights: "",
     // Without tiling, GPUs with 2 GB or less run out of memory in the VAE (home: OOM at 768x512, Vulkan device lost).
-    vaeTiling: !!MOCK.hardware.gpu && MOCK.hardware.vramGB <= 2, livePreview: true,
-    dirModels: "models", dirLoras: "models/loras", dirExtra: "", dirOutput: "outputs", format: "png",
+    vaeTiling: !!MOCK.hardware.gpu && MOCK.hardware.vramGB <= 2, vaeTilingBy: {}, vaeTilingFixed: false, livePreview: true,
+    extraDirs: [], foldersError: "",
     mode: "create",
     sub: { create: "Setup", img2img: "Image", edit: "Image", inpaint: "Mask", outpaint: "Extend", controlnet: "Control", quant: "Convert" },
     prompt: "a cozy reading nook by a rainy window, warm lamp light, film photo",
     model: m.id, speed: m.defaultSpeed, ratio: "1:1", portrait: false, side: defaultSide(m), custom: null, count: 1, seed: 42, seedMode: "random", negative: "",
-    styleQuery: "", styles: [], styleCat: "all", styleList: [], loras: [], te: {}, clip: {}, vae: {}, cnModel: {}, loaderOpen: true,
-    steps: 8, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler,
+    styleQuery: "", styles: [], styleCat: "all", styleList: [], loras: [], te: {}, clip: {}, vae: {}, tae: {}, taeDecode: {}, cnModel: {}, loaderOpen: true,
+    steps: 20, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler,
     img2img: { strength: m.img2imgStrength ?? 0.75 },
     inpaint: { brush: 40, denoise: 0.8, erase: false },
     outpaint: { left: false, right: true, top: false, bottom: false, px: 256 },
     quant: {
       source: "", target: "int8", output: "", group: 256, exclude: DEFAULT_EXCLUDE, compareAfter: true,
       a: "", b: "", report: null,
+      outside: [], // files picked from other folders: { path, kind }
+      dir: "", // the folder the file browser showed last
     },
     job: { log: [] },
+    browse: null, // the open file browser: the listing of one folder (GET /api/quant/browse)
     // not saved
     input: "", inputW: 0, inputH: 0, mask: "", controls: [], selControl: 0,
     engine: { status: "off", error: "", control: false, files: {} }, // from /api/status; "ready" generates for real
     learnTick: 0, // bumped when a speed was learned (learnStep)
     scanTick: 0, // bumped when the model folders were scanned: the catalog's "have" flags changed
-    running: false, progress: 0, progressText: "", hasResult: false, settingsOpen: false, getParts: [], maskEditor: false, showMask: true,
+    running: false, progress: 0, progressText: "", hasResult: false, picTotal: 0, pics: null, settingsOpen: false, getParts: [], picker: { kind: "", i: 0, dirs: {} }, maskEditor: false, showMask: true,
     dockOnly: new URLSearchParams(location.search).has("dock"),
   };
 }
@@ -688,15 +423,22 @@ let synced = true; // the dock window waits for the main window's state before s
 let dockWin = null;
 
 document.addEventListener("alpine:init", () => {
+  // Alpine's own x-show shows an element with setTimeout but hides it at once: shown and hidden in quick succession, it
+  // stayed on the screen (two tabs over each other, "Missing:" with nothing missing; 2026-12-24). Here both are at once.
+  Alpine.directive("show", (el, { expression }, { effect, evaluateLater }) => {
+    const value = evaluateLater(expression);
+    effect(() => value((on) => { el.style.display = on ? "" : "none"; }));
+  });
   Alpine.store("i18n", { dicts: {}, list: [{ code: "en", name: "English" }] });
   const d = defaults();
   const saved = loadSaved();
-  Alpine.store("ui", Object.assign(d, saved, {
+  Alpine.store("ui", Object.assign({}, d, saved, { // a copy: d keeps the defaults for the checks below
     sub: Object.assign(d.sub, saved.sub || {}),
     quant: Object.assign(d.quant, saved.quant || {}, { report: null }),
   }));
   const s = Alpine.store("ui");
   if (s.dock === "window") s.dock = "right"; // a pop-up cannot reopen without a click
+  if (!["dark", "light"].includes(s.theme)) s.theme = d.theme; // the gray one is gone (user, 2026-12-24)
   s.loras.splice(3);
   s.controls.splice(MAX_CONTROLS);
   if (!MOCK.schedulers.includes(s.scheduler)) s.scheduler = d.scheduler; // a saved name sd.cpp no longer has
@@ -706,6 +448,7 @@ document.addEventListener("alpine:init", () => {
   resumeQuantJob();
 
   Alpine.effect(() => { document.documentElement.dataset.theme = s.theme; });
+  Alpine.effect(() => { document.documentElement.style.setProperty("--bigger", `${s.bigger}px`); }); // text size: +0, +1, +2 px
   Alpine.effect(() => { document.documentElement.lang = s.lang; loadLang(s.lang); });
   // The file list is read when the tab opens (headers only: quick), so files added meanwhile show up.
   Alpine.effect(() => { if (s.mode === "quant") loadQuantFiles(); });
@@ -750,21 +493,11 @@ document.addEventListener("alpine:init", () => {
   Alpine.effect(() => {
     if (s.model === prevModel) return;
     prevModel = s.model;
-    // A speed whose turbo LoRA is missing is skipped (Kontext without the LoRA starts at its 20 steps).
-    const m = model(), sp = [m.speeds.find((x) => x.id === m.defaultSpeed), ...m.speeds].find((x) => x && speedReady(x));
+    const m = model(), sp = m.speeds.find((x) => x.id === m.defaultSpeed) || m.speeds[0];
     Object.assign(s, { speed: sp.id, steps: sp.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler });
     if (s.side > m.size.maxSide) s.side = m.size.maxSide;
     s.custom = null;
-    if (s.mode === "controlnet" && cnPart().none) s.mode = "create"; // this model has no ControlNet
-    if (s.mode === "edit" && !m.edit) s.mode = "img2img"; // nor editing
-    // Each model keeps its own weights choice; one never chosen starts from its default for this PC. A choice made for
-    // one model must not carry over: int8 picked on Aesthetic (it has no int4) made Turbo, Z-Image and klein twice as
-    // slow on the GT 1030 (home, A8 check), and the original is a heavy choice (home, A8).
-    const own = (s.weightsBy || {})[m.id];
-    s.weights = own && own !== "original" && weightList(m).includes(own) ? own : defaultWeights(m);
-    // LoRAs made for other models only (the Anima turbo LoRA is for Aesthetic) are taken off.
-    s.loras = s.loras.filter((l) => { const i = loraInfo(l.name); return !i.models || i.models.includes(m.id); });
-    s.livePreview = previewByDefault(m);
+    s.livePreview = previewByDefault();
   });
 
   // A model picked on the Quantization tab gets the format this PC runs best (int4 on the GT 1030, home, beta test
@@ -775,16 +508,10 @@ document.addEventListener("alpine:init", () => {
     if (!f || quantKey(f) === quantFor) return;
     quantFor = quantKey(f);
     const m = f.kind === "diffusion_models" && f.arch && MOCK.models.find((x) => x.arch === f.arch);
-    const w = m ? (m.defaultWeights || {})[HW().key || "cpu"] : "";
+    const w = m ? bestClass(f.out || {}, HW(), false) : "";
     // Written after this flush: a write from inside an effect left the summary line on the old format while the
     // button showed the new one (home, qwen_3_4b: int8 lit, "_int4" file, 2026-12-19).
     setTimeout(() => { s.quant.target = ["int8", "mixed", "int4"].includes(w) ? w : "int8"; });
-  });
-
-  // Remember the weights picked for each model (see the model switch above).
-  Alpine.effect(() => {
-    const w = s.weights, id = s.model;
-    if ((s.weightsBy || {})[id] !== w) s.weightsBy = Object.assign({}, s.weightsBy, { [id]: w });
   });
 
   // A control image keeps a type the picked ControlNet file has (Anima: one file per type).
@@ -811,13 +538,17 @@ document.addEventListener("alpine:init", () => {
 // ====================================================================== helpers used by the markup
 const S = () => Alpine.store("ui");
 // Reading scanTick makes every view of the catalog refresh after a folder scan (MOCK itself is not reactive).
-const model = () => (void S().scanTick, MOCK.models.find((m) => m.id === S().model) || MOCK.models[0]);
+const model = () => (void S().scanTick, MOCK.models.find((m) => m.id === S().model) || MOCK.models.find((m) => m.generic));
 // Picture size = shape (aspect ratio) x size class (pixel count of a square with that side),
 // rounded to the model's alignment. Custom width/height override both.
 const RATIOS = ["1:1", "5:4", "4:3", "3:2", "16:9", "21:9"];
 const SIDES = [512, 768, 1024, 1536, 2048, 3072, 4096];
-// The picture size a model starts with on this hardware (1024 if the catalog has no value).
-const defaultSide = (m = model()) => (m.defaultSide || {})[HW().key] || 1024;
+// What a PC can do is decided by its properties (memory, threads), never by a card's or a processor's name (user,
+// 2026-12-22): our two test PCs are examples, not the limits. A card whose memory is unknown counts as small.
+const smallCard = (hw = HW()) => !!hw.gpu && !(hw.vramGB > 4.5);
+const weakPC = (hw = HW()) => hw.gen === "old" || (hw.gpu ? smallCard(hw) : hw.threads < 16);
+// The picture size a model starts with: 1024, or the model's smaller one on a weak PC.
+const defaultSide = (m = model(), hw = HW()) => measuredSide(m, hw) || Math.min(weakPC(hw) ? m.weakSide || 768 : 1024, m.size.maxSide);
 const sides = () => SIDES.filter((x) => x <= model().size.maxSide);
 const sideLabel = (x) => (x >= 1536 ? `${+(x / 1024).toFixed(1)}K` : `${x}`);
 const snap = (v) => { const a = model().size.align; return Math.max(a, Math.round(v / a) * a); };
@@ -844,9 +575,7 @@ const subtabs = () => (S().mode === "quant" ? QUANT_TABS
   : (MODE_TAB[S().mode] ? [MODE_TAB[S().mode]] : []).concat(SHARED_TABS.filter((x) => x !== "Styles" || stylesOn())));
 const usesRatio = () => S().mode === "create" || S().mode === "controlnet";
 const hasResult = () => S().hasResult;
-const loraList = () => MOCK.loras[model().family] || [];
-const loraNames = () => loraList().map((x) => x.file);
-const loraInfo = (file) => loraList().find((x) => x.file === file) || { file, label: file, strength: 1 };
+const loraInfo = (file) => inFolder("loras").find((x) => x.file === file) || { file, have: false };
 
 // The PC: what FrugalSDCPP detected (CPU, RAM) and the device sd-server reported; the mockup's PC without an engine.
 function HW() {
@@ -862,7 +591,7 @@ function hwFromStatus(st) {
   let d = st.device || {};
   if (!d.backend && b.build) {
     const backend = { cuda12: "CUDA", vulkan: "Vulkan" }[b.build] || "CPU";
-    d = backend === "CPU" || !b.gpu ? { backend: "CPU" } : { backend, name: b.gpu.name, vram_mb: b.gpu.vram_mb };
+    d = backend === "CPU" || !b.gpu ? { backend: "CPU" } : { backend, name: b.gpu.name, vram_mb: b.gpu.vram_mb, compute: b.gpu.compute };
   }
   const gpu = d.backend && d.backend !== "CPU" ? d.name : null;
   const short = gpu ? gpu.replace(/^(NVIDIA GeForce|NVIDIA|AMD Radeon|AMD|Intel\(R\)|Intel)\s*/i, "").replace(/\s+/g, "").toLowerCase() : "";
@@ -870,25 +599,51 @@ function hwFromStatus(st) {
     key: gpu ? `${d.backend.toLowerCase()}-${short}` : "cpu",
     cpu: h.cpu || MOCK.hardware.cpu, threads: h.threads || MOCK.hardware.threads,
     ramGB: h.ram_gb ? Math.round(h.ram_gb) : MOCK.hardware.ramGB,
-    gpu, vramGB: d.vram_mb ? Math.round(d.vram_mb / 102.4) / 10 : 0, backend: gpu ? d.backend : "CPU",
+    gpu, vramGB: Math.round((d.vram_mb || (gpu && b.gpu && b.gpu.vram_mb) || 0) / 102.4) / 10, backend: gpu ? d.backend : "CPU",
+    gen: generation(d), cpuKind: d.cpu_kind || "", os: h.os || "",
   };
+}
+
+// The generation of the device, from what the chip says it can do (user, 2026-12-22: a 3050 and a 5050 have the same
+// 8 GB and are quite different). "old": no matrix cores (GTX 10 and older, Radeon before RX 7000): int4 is
+// clearly faster than int8 there; "mid": matrix cores, no bf16 (RTX 20); "new": bf16 in hardware (RTX 30 and
+// later). A processor: "old" without AVX2, "mid" with it, "new" with VNNI. "": not known (yet).
+const CPU_OLD = ["x64", "sse42", "sandybridge", "ivybridge", "piledriver"], CPU_MID = ["haswell", "skylakex", "cannonlake"];
+function generation(d) {
+  if (d.backend === "CUDA") return !d.compute ? "" : d.compute < 7 ? "old" : d.compute < 8 ? "mid" : "new";
+  if (d.backend === "Vulkan") return !d.matrix ? "" : d.matrix === "none" ? "old" : d.bf16 ? "new" : "mid";
+  return !d.cpu_kind ? "" : CPU_OLD.includes(d.cpu_kind) ? "old" : CPU_MID.includes(d.cpu_kind) ? "mid" : "new";
 }
 
 // Called with each engine status: the first time a PC (or device) is seen, the settings that depend on it are
 // set to its defaults (weights, picture size); later the user's own choice stays.
 function applyHardware(st) {
-  if (!(st.device && st.device.backend) && !(st.sdcpp && st.sdcpp.build)) return;
   const s = S(), hw = hwFromStatus(st);
+  // This PC's processor and memory are known even when the engine is off (a broken config.json): show them, not
+  // the mockup's (home, 2026-12-20). The defaults below wait until the device is known.
+  if (st.hardware && st.hardware.cpu) s.hw = hw;
+  if (!(st.device && st.device.backend) && !(st.sdcpp && st.sdcpp.build)) return;
   s.hw = hw;
-  s.vaeTiling = !!st.vae_tiling; // config.json decides; the checkbox shows it
-  if (s.hwKey === hw.key) return;
-  s.hwKey = hw.key;
-  const m = model();
-  s.weightsBy = {}; // choices made for another device
-  s.weights = defaultWeights(m);
-  s.livePreview = previewByDefault(m);
+  // config.json and the card's memory decide until the person ticks it, for each device on its own.
+  const own = (s.vaeTilingBy || {})[hw.key];
+  s.vaeTilingFixed = !!st.vae_tiling_fixed; // a small card on Vulkan: the server tiles whatever is asked
+  s.vaeTiling = s.vaeTilingFixed || (own === undefined ? !!st.vae_tiling : own);
+  // The generation is known for sure only once the engine runs: then the defaults are set again, except what the
+  // person has changed meanwhile.
+  // hwKey is kept in the browser ("cuda-gt1030|old"; without "|" from an older version), hwDefaults is not.
+  const key = `${hw.key}|${hw.gen}`, m = model(), was = s.hwDefaults, [seen, seenGen] = s.hwKey.split("|");
+  if (s.hwKey === key || (seen === hw.key && !hw.gen)) return;
+  const same = seen === hw.key, refine = same && seenGen === "" && !!was && was.model === m.id;
+  s.hwKey = key;
+  if (same && !refine) return;
+  const now = { model: m.id, side: defaultSide(m) };
+  s.hwDefaults = now;
+  if (refine) {
+    if (s.side === was.side) s.side = now.side;
+    return;
+  }
+  s.livePreview = previewByDefault();
   s.side = defaultSide(m);
-  s.threads = hw.threads;
 }
 
 // "Report a problem": a new GitHub issue with what helps to find the cause; nothing is sent until the person
@@ -902,6 +657,8 @@ function reportURL() {
     "**What happened**", "", "", "**What I expected**", "", "", "---",
     `FrugalSDCPP: ${s.version || "?"}`,
     `PC: ${hwText(true)}`,
+    `Free: ${s.live ? `${s.live.free_ram_gb.toFixed(1)} GB RAM, ${s.live.free_disk_gb.toFixed(0)} GB disk${s.live.battery ? ", on battery" : ""}` : "?"}${s.driver ? ` · NVIDIA driver ${s.driver}` : ""}`,
+    `PC check: ${pcResult() && pcResult().speed ? JSON.stringify(pcResult().speed) : "not done"}`,
     `Engine: ${e.status || "?"}${e.error ? ` (${e.error.split(/[A-Z]:\\/)[0].trim()})` : ""}`,
     `Build: ${buildText(true) || "?"}${s.sdcppBuild && s.sdcppBuild.patches ? ` (patches ${s.sdcppBuild.patches})` : ""}`,
     `Model: ${m.name} · ${fileName(ditPart())} · ${fileName(tePart())} · ${fileName(vaePart())}`,
@@ -931,235 +688,252 @@ function dockStyle() {
 }
 
 // ---------------------------------------------------------------- model bundle
-const fam = () => (void S().scanTick, MOCK.families[model().family]);
-// The weights a model comes in (Anima Aesthetic: only int8); a choice the model lacks falls back to its first.
-// The weights a model offers: our int8/mixed/int4, and the official bf16 original only when its file is in the
-// folder (full quality for strong PCs, user 2026-12-12). scanTick makes the list follow the folder scan.
-const weightList = (m = model()) => (S().scanTick, ["int8", "mixed", "int4", "original"].filter((w) => m.dit[w] && (!m.dit[w].original || m.dit[w].have))
-  .concat(Object.keys(m.dit).filter((k) => k.startsWith("file:"))));
-// The weights class of a choice: int8 / mixed / int4 / original; a renamed file ("file:<name>") has the class of its
-// format, so the catalog's timing and RAM numbers apply to it.
-const wclass = (w = weightsOf(), m = model()) => (m.dit[w] || {}).cls || w;
-const weightsOf = (m = model()) => (weightList(m).includes(S().weights) ? S().weights : weightList(m)[0]);
-// The original's format from the file name found: fp16 / fp8 / fp32, otherwise bf16.
-// (?<![a-z]): "bf16" must not read as "f16".
-const originalFormat = (d) => {
-  const n = d.found || d.file;
-  return /(?<![a-z])fp?16/i.test(n) ? "fp16" : /(?<![a-z])fp?8/i.test(n) ? "fp8" : /(?<![a-z])fp?32/i.test(n) ? "fp32" : "bf16";
-};
-// What the weights are called: int8 / mixed / int4, or the original's format; in the list with "full quality".
-const weightName = (w = weightsOf(), m = model()) => (wclass(w, m) === "original" ? originalFormat(m.dit[w]) : wclass(w, m));
-// The weights a model starts with on this PC: its default for the hardware, otherwise int8 or the first it has.
-// A file that is in the folder wins over a missing one: with only the official bf16 there, that is picked, not a
-// missing int8 with ✗ (beta test from the zip, 2026-12-19).
-function defaultWeights(m = model()) {
-  const w = (m.defaultWeights || {})[HW().key || "cpu"] || "int8", list = weightList(m);
-  const have = [w, ...list].filter((k) => list.includes(k) && partOK(m.dit[k]));
-  return have[0] || (list.includes(w) ? w : list[0]);
+// What was found in the model folders (scanModels): { file, have, gb, arch, format }, "file" with its sub-folders. The
+// diffusion models are kept by profile, in m.dit.
+const FOLDER = { text_encoders: [], vae: [], controlnet: [], loras: [] };
+const inFolder = (kind) => (void S().scanTick, FOLDER[kind]);
+for (const m of MOCK.models) m.dit = {};
+const weightsOf = (m = model()) => (void S().scanTick, m.dit[S().weights] ? S().weights : "");
+// The format class a file counts as in the estimates: int8 / mixed / int4 / original (any float one).
+const wclass = (w = weightsOf(), m = model()) => (m.dit[w] || {}).cls || "int8";
+const weightName = (w = weightsOf(), m = model()) => { const d = m.dit[w]; return !d ? "" : d.cls === "original" ? d.format || "bf16" : d.cls; };
+// sd.cpp turns fp8 into fp16 in RAM. Measured peaks are the file's size plus 0.1-0.3 GB.
+const ramOf = (d) => (d.gb || 0) * (/fp8/.test(d.format || "") ? 2 : 1) + 0.2;
+// The files that are the same model in another format, by the name without the format: only between those the program
+// may switch by itself (the test of this PC, "Faster").
+const stemOf = (f) => baseName(f).replace(/\.safetensors$/i, "").replace(/[-_.](sdengine|convrot|scaled|mixed|int8|int4|b?f16|fp?16|fp32|fp8|fp4|nvfp4)(?=[-_.]|$)/gi, "").toLowerCase();
+const siblings = (m = model(), cur = weightsOf(m)) => Object.keys(m.dit).filter((w) => stemOf(w) === stemOf(cur));
+// The best format for this PC, from its memory; gb: the size of the file in each format there is. A graphics card: the
+// best quality that fits its memory whole, with 1.5 GB left for the work buffers and the desktop (sd.cpp moves the
+// encoder and the VAE out while it samples); when none fits, int4, which keeps the largest part on the card (GT 1030:
+// int4 is twice as fast as int8). The original only on a card with bf16 in hardware. The processor: int8 is the fastest
+// and closest to the original there, so the first whose peak stays within 60 % of the RAM; never the original (7-10
+// times slower).
+function bestClass(gb, hw = HW(), withOriginal = true) {
+  const has = (w) => gb[w] > 0 && (w !== "original" || (withOriginal && hw.gen === "new"));
+  // The PC test knows better than the generation: int4 when it was clearly faster than int8 here. An old card: int4 even
+  // when int8 fits (GT 1030: the int8 kernel is the limit there, not the memory).
+  const sp = pcSpeed(hw), i4 = sp.int4, i8 = sp.int8;
+  if (has("int4") && (i4 && i8 ? i8 > i4 * 1.3 : hw.gpu && hw.gen === "old")) return "int4";
+  const fits = hw.gpu ? (w) => hw.vramGB > 0 && gb[w] + 1.5 <= hw.vramGB : (w) => gb[w] + 0.2 <= hw.ramGB * 0.6;
+  const order = (hw.gpu ? ["original", "int8", "mixed", "int4"] : ["int8", "mixed", "int4"]).filter(has);
+  return order.find(fits) || order[order.length - 1] || "int8";
 }
-// The live preview is on by default unless a frame costs more than half a step on this PC: Anima's taew2_1 on the
-// GT 1030 adds 6.7 s to a 4.2 s step (home, A8). The user can still turn it on.
-function previewByDefault(m = model()) {
-  const hw = HW().key || "cpu", fam = MOCK.families[m.family], tae = fam.vae.find((v) => (v.tae || fam.previewVae) && v.preview512);
-  if (!tae) return !fam.noPreview;
-  const row = m.secPerStep512[hw] || m.secPerStep512.cpu, step = row[defaultWeights(m)] || row.int8;
-  const frame = tae.preview512[hw] ?? tae.preview512.cpu;
-  return frame <= step / 2;
+// The picked model's file in its best format for this PC, among those in the folder; the picked one if it has no other.
+function bestFile(m = model(), hw = HW()) {
+  const by = {}, gb = {};
+  for (const w of siblings(m)) if (partOK(m.dit[w]) && !by[m.dit[w].cls]) { by[m.dit[w].cls] = w; gb[m.dit[w].cls] = m.dit[w].gb; }
+  return by[bestClass(gb, hw)] || weightsOf(m);
 }
+// The live preview is on by default. CUDA on Linux does not borrow RAM: with a preview decoded by a file a 512x512 picture
+// peaks at 1951 of the GT 1030's 1984 MB, without it at 1510, and one more window on the desktop ended the engine (home,
+// 2026-12-23).
+const previewByDefault = () => !(HW().backend === "CUDA" && HW().os === "linux" && HW().vramGB <= 2.5);
 // Every list shows the file name exactly as it is in the folder (user, 2026-12-19).
-const fileName = (p) => (p ? p.found || p.file : "");
-const ditPart = (m = model()) => {
-  const d = m.dit[weightsOf(m)];
-  return Object.assign({ ours: !d.original, page: m.page, role: "Model" }, d);
-};
-// A text encoder or VAE list shows the catalog's missing files (with ✗) only while none of that kind is there:
-// then the person needs one of them; once a working file is in the folder, the others are noise (user, 2026-12-12).
-const shownParts = (list) => (list.some((x) => x.have) ? list.filter((x) => x.have) : list);
+const fileName = (p) => (p ? p.file : "");
+const baseName = (f) => String(f || "").split("/").pop(); // a file in a sub-folder is "sub/name"
+const NO_PART = { file: "", have: false, gb: 0 };
+const ditPart = (m = model()) => m.dit[weightsOf(m)] || NO_PART;
 // Files stable-diffusion.cpp cannot load: NVFP4 layers (Comfy-Org's qwen_3_4b_fp8_mixed). The Quantization tab
 // turns them into int8 (beta test, 2026-12-19). Filled by scanModels from the files' formats.
 const UNREADABLE = new Set();
-// The real size of each file that is there: a file found under another name of a catalog entry (the bf16
-// qwen_3_4b, 8.04 GB) is not the entry's 4.42 GB (home, beta test 2026-12-19).
-const SIZES = new Map();
 const needsConvert = (p) => !!p && !!p.have && UNREADABLE.has(fileName(p));
 // The mark after a file in a picker: missing ✗, to be converted first ⚠.
 const fileMark = (p) => (!p || !p.have ? " ✗" : needsConvert(p) ? " ⚠" : "");
 const partOK = (p) => !!p && !!p.have && !needsConvert(p);
-// A part picked by default: one that is there and loads, then one that is there, then the first.
-const pickPart = (list, want) => list.find((x) => x.file === want) || list.find((x) => partOK(x) && !x.other)
-  || list.find((x) => x.have && !x.other) || list[0];
-// Every file the model needs is there and loads: a diffusion model, a text encoder (and CLIP-L) and a full VAE.
-function modelComplete(m) {
-  const f = MOCK.families[m.family] || {};
-  const any = (list, ok = () => true) => (list || []).some((x) => partOK(x) && ok(x));
-  return any(Object.values(m.dit)) && any(f.te) && (!f.clip || any(f.clip)) && any(f.vae, (x) => !x.tae);
+// The text encoder and the VAE are the person's choice, kept for each model (all its formats together). Nothing is put in
+// by the program: a wrong file would fail again and again (user, 2026-12-24). Only the files the engine runs with
+// already, from the person's own config.json, are taken over.
+const partsKey = () => stemOf(ditPart().file);
+function picked(field, folder, running) {
+  const e = S().engine.files || {}, want = (S()[field] || {})[partsKey()] ?? (e.diffusion_model === ditPart().file ? e[running] : "");
+  return inFolder(folder).find((x) => x.file === want) || NO_PART;
 }
-function tePart() {
-  return pickPart(shownParts(fam().te), S().te[model().family]);
-}
-function vaePart() {
-  return pickPart(shownParts(fam().vae), S().vae[model().family]);
-}
-// A model without a ControlNet gets an empty part, so the ControlNet tab shows that instead of breaking.
-const NO_CN = { file: "", label: "No ControlNet for this model", have: false, types: [], none: true };
+const tePart = () => { const p = picked("te", "text_encoders", "llm"); return p.have ? p : picked("te", "text_encoders", "t5xxl"); };
+const vaePart = () => picked("vae", "vae", "vae");
+// T5-XXL goes to sd-server as --t5xxl, with CLIP-L next to it for the models that have one; any other encoder as --llm.
+const T5_ARCH = "0fa380a266"; // the hash of its layers (convert.Summary.Arch)
+const usesT5 = () => { const p = tePart(); return p.have && (p.arch === T5_ARCH || /t5/i.test(baseName(p.file))); };
+const clipPart = () => (usesT5() ? picked("clip", "text_encoders", "clip_l") : null);
+// The live preview: "" = built in (sd.cpp's rough colours), "vae" = the picture's VAE, else a tiny autoencoder file.
+const taeOf = () => { const x = (S().tae || {})[partsKey()] || ""; return x === "vae" || inFolder("vae").some((f) => f.file === x) ? x : ""; };
+const setTae = (x) => { S().tae = Object.assign({}, S().tae, { [partsKey()]: x }); };
+const taeFile = () => !!taeOf() && taeOf() !== "vae";
+const taeDecode = () => taeFile() && !!(S().taeDecode || {})[partsKey()];
+const setTaeDecode = (on) => { S().taeDecode = Object.assign({}, S().taeDecode, { [partsKey()]: on }); };
+// ControlNet: the picked file, or for a model that edits pictures the map as its reference (no file).
 function cnPart() {
-  const list = fam().controlnet || [], want = S().cnModel[model().family];
-  // "other" files are offered, never picked on their own: an unknown file may not fit the model.
-  return list.find((x) => x.file === want) || list.find((x) => x.have && !x.other) || list[0] || NO_CN;
+  const p = picked("cnModel", "controlnet", "control_net");
+  if (p.have) return Object.assign({ types: CN_TYPES }, p);
+  // The map through Edit is offered for every model (user, 2026-12-24: Ideogram 4.6 edits, and we had not measured it).
+  // It is taken unasked where the model edits or is unknown to us; for one we know not to edit the person picks it.
+  const asked = (S().cnModel || {})[partsKey()] === "";
+  return asked || model().edit || model().generic ? EDIT_CONTROL() : Object.assign({ types: CN_TYPES }, NO_PART);
 }
-// The mode tabs; ControlNet and Edit only for a model that has them.
-const modesShown = () => MODES.filter((m) => (m.id !== "controlnet" || !cnPart().none) && (m.id !== "edit" || model().edit));
-// Sampling choices of the model (FLUX.2 has its own scheduler).
+// Every mode is open for every model: the program does not know what a new one can do.
+const modesShown = () => MODES;
 const schedulers = () => MOCK.schedulers;
-function clipPart() {
-  if (!fam().clip) return null;
-  return pickPart(shownParts(fam().clip), S().clip[model().family]);
-}
-// A speed that switches a turbo LoRA on (Kontext): the file if it is in the LoRA folder.
-function speedLora(sp = model().speeds.find((x) => x.id === S().speed)) {
-  if (!sp || !sp.lora) return null;
-  const l = loraList().find((x) => x.file === sp.lora);
-  return l && l.have ? l : null;
-}
-const speedReady = (sp) => !sp.lora || !!speedLora(sp);
 function bundle() {
   const b = [
     { role: "Model", part: ditPart() },
     { role: "Text encoder", part: tePart() },
     { role: "VAE", part: vaePart() },
   ];
-  if (clipPart()) b.splice(2, 0, { role: "CLIP-L", part: clipPart() });
+  // Not every model with a T5 has CLIP-L, so it may stay empty.
+  if (clipPart() && clipPart().have) b.splice(2, 0, { role: "CLIP-L", part: clipPart() });
   return b;
 }
 const missing = () => bundle().filter((b) => !b.part.have).map((b) => b.role);
 // The Model block lists only its own files; a missing ControlNet is shown once, in the CONTROLNET tab.
-const missingAll = missing;
+// The name of the model for the picture's data: the file's own.
+const modelName = () => baseName(ditPart().file).replace(/\.safetensors$/i, "");
 // "Where to get": we never download by ourselves; we show the official page and where to put the file.
+const PICK_FIRST = "Choose the model, its text encoder and its VAE first.";
+const emptyFolders = () => bundle().filter((b) => !b.part.have && !pickItems(ROLE_DIR[b.role]).length);
 function downloadMissing() {
-  S().getParts = bundle().filter((b) => !b.part.have).map((b) => Object.assign({ role: b.role }, b.part));
+  const none = emptyFolders();
+  if (!none.length) return alert(t(PICK_FIRST));
+  S().getParts = none.map((b) => ({ role: b.role }));
 }
 const bundleOK = () => missing().length === 0;
 function loaderSummary() {
   const on = S().loras.filter((l) => l.on).length;
-  return `${fileName(ditPart())} · ${fileName(tePart())} · ${fileName(vaePart())}` + (on ? ` · LoRA ×${on}` : "");
+  return `${[ditPart(), tePart(), vaePart()].map((p) => baseName(p.file) || "—").join(" · ")}` + (on ? ` · LoRA ×${on}` : "");
 }
-function bundleSummary() {
-  return bundle().map((b) => `${t(b.role)} <b class="${b.part.have ? "ok" : "bad"}">${b.part.have ? "✓" : "✗"}</b>`).join(" · ");
-}
-const gbText = (p) => {
-  const gb = (p.have && SIZES.get(fileName(p))) || p.gb;
-  return gb ? `${gb.toFixed(2)} GB` : "";
-};
-function downloadPart(p, role = "ControlNet") {
-  S().getParts = [Object.assign({ role }, p)];
-}
+const gbText = (p) => (p && p.gb ? `${p.gb.toFixed(2)} GB` : "");
 // Sub-folders of the models folder, the same names ComfyUI uses.
 const ROLE_DIR = { "Model": "diffusion_models", "Text encoder": "text_encoders", "CLIP-L": "text_encoders", "VAE": "vae", "ControlNet": "controlnet" };
-function convertFromGet() {
-  S().getParts = [];
-  S().mode = "quant";
-  S().sub.quant = "Convert";
-}
 async function recheckFiles() {
   if (!S().engine.server) {
     alert(t("Mockup: the program will look through the model folders again."));
     return;
   }
   await scanModels();
-  downloadMissing();
+  S().getParts = [];
+  if (emptyFolders().length) downloadMissing();
 }
 
-// With the engine, the catalog's "have" flags come from the model folders (GET /api/models).
+// Reads the model folders: names and sizes (GET /api/models), format and architecture (/api/quant/files).
 async function scanModels() {
-  let found;
+  let found, described = [];
   try {
     found = await api("GET", "/api/models");
+    described = await api("GET", "/api/quant/files");
   } catch (e) {
-    return;
+    if (!found) return;
   }
-  const mark = (list, folder) => (list || []).forEach((x) => {
-    if (x.builtin) return; // no file
-    x.found = [x.file, ...(x.alt || [])].find((f) => (found[folder] || []).includes(f));
-    x.have = !!x.found;
+  const info = new Map((described || []).map((f) => [`${f.kind}/${f.name}`, f]));
+  const read = (kind) => (found[kind] || []).map((f) => {
+    const d = info.get(`${kind}/${f.name}`) || {};
+    return { file: f.name, have: true, gb: f.size_gb || 0, arch: d.arch, format: d.format || "" };
   });
-  for (const m of MOCK.models) mark(Object.values(m.dit), "diffusion_models");
-  for (const f of Object.values(MOCK.families)) {
-    mark(f.te, "text_encoders");
-    mark(f.clip, "text_encoders");
-    mark(f.vae, "vae");
-    mark(f.controlnet, "controlnet");
-  }
-  for (const list of Object.values(MOCK.loras)) mark(list, "loras");
-  addOtherFiles(found);
-  let described = null; // format, size and architecture of each file (/api/quant/files)
-  try { described = await api("GET", "/api/quant/files"); } catch { /* an older server: no marks */ }
+  for (const kind of Object.keys(FOLDER)) FOLDER[kind] = read(kind);
   UNREADABLE.clear();
-  SIZES.clear();
-  for (const f of described || []) {
-    if (/nvfp4/.test(f.format || "")) UNREADABLE.add(f.name);
-    if (f.size_gb) SIZES.set(f.name, f.size_gb);
+  for (const f of described || []) if (/nvfp4/.test(f.format || "")) UNREADABLE.add(f.name);
+  // A diffusion model gets the profile of its architecture (the server hashes the layer names: the same for any format
+  // or file name), or the neutral one.
+  for (const m of MOCK.models) m.dit = {};
+  for (const d of read("diffusion_models")) {
+    d.cls = ["int8", "mixed", "int4"].includes(d.format) ? d.format : "original";
+    const same = MOCK.models.filter((m) => d.arch && m.arch === d.arch);
+    // Distilled and full models of one architecture have the same layers; authors tell them apart in the name.
+    const quick = /turbo|lightning|distill|hyper|schnell|\d-?steps?/i.test(d.file);
+    const m = same.find((x) => same.length > 1 && !!x.distilled === quick) || same[0] || MOCK.models.find((x) => x.generic);
+    m.dit[d.file] = d;
   }
-  addRenamedModels(found, described);
-  // A missing file picked while another of the model is there (e.g. just converted): take the one that is there.
-  if (!ditPart().have) S().weights = defaultWeights();
+  // Nothing picked yet: the file the engine runs with already, from the person's config.json.
   S().scanTick++;
+  const all = modelFiles(), cur = all.find((x) => x.file === S().weights) || (!S().weights && all.find((x) => x.file === (S().engine.files || {}).diffusion_model));
+  if (cur) pickModel(cur);
 }
 
-// A diffusion model file the catalog does not know by name (renamed, or from elsewhere) joins every model whose
-// architecture it has: the server hashes its layer names (convert.Summary.Arch), the same for any format or name.
-// Its format picks the catalog row for the estimate (int8 / mixed / int4, a float one counts as the original).
-function addRenamedModels(found, files) {
-  for (const m of MOCK.models) for (const k of Object.keys(m.dit)) if (k.startsWith("file:")) delete m.dit[k];
-  const known = new Set();
-  for (const m of MOCK.models) for (const d of Object.values(m.dit)) [d.file, ...(d.alt || [])].forEach((f) => known.add(f));
-  const names = (found.diffusion_models || []).filter((f) => !known.has(f));
-  if (!names.length) return;
-  for (const f of files || []) {
-    if (f.kind !== "diffusion_models" || !names.includes(f.name) || !f.arch) continue;
-    const cls = ["int8", "mixed", "int4"].includes(f.format) ? f.format : "original";
-    for (const m of MOCK.models) {
-      if (m.arch !== f.arch) continue;
-      m.dit["file:" + f.name] = { file: f.name, found: f.name, gb: f.size_gb, have: true, other: true, ours: false,
-        original: cls === "original", cls };
-    }
-  }
+// ---- The file lists: the folder as it is, like in a file manager. Sub-folders first, a click opens one in place, then
+// the files (user, 2026-12-24). One popup serves every row.
+const modelFiles = () => (void S().scanTick, MOCK.models.flatMap((m) => Object.values(m.dit).map((d) => Object.assign({ model: m }, d))));
+const pickItems = (folder) => (folder === "diffusion_models" ? modelFiles() : inFolder(folder));
+function pickModel(it) {
+  const s = S(), other = stemOf(it.file) !== stemOf(s.weights || it.file);
+  s.model = it.model.id;
+  s.weights = it.file;
+  // A LoRA is made for one model: another model starts with them off, the person ticks what fits.
+  if (other) for (const l of s.loras) l.on = false;
 }
-
-// Files in the folders that the catalog does not know (rule 2: any safetensors in FP8 / FP16 / BF16 / INT8 / INT4)
-// join every family's list as "other". They take the timing numbers of the family's first entry of the same kind,
-// so the estimate stays rough for them. Known files of other families are left out: they belong to another model.
-function addOtherFiles(found) {
-  const known = new Set();
-  const add = (list) => (list || []).forEach((x) => [x.file, ...(x.alt || [])].forEach((f) => known.add(f)));
-  for (const m of MOCK.models) add(Object.values(m.dit));
-  for (const f of Object.values(MOCK.families)) { add(f.te); add(f.clip); add(f.vae); add(f.controlnet); }
-  for (const list of Object.values(MOCK.loras)) add(list.filter((x) => !x.other));
-  const others = (folder) => (found[folder] || []).filter((f) => !known.has(f));
-  const fmt = (f) => originalFormat({ file: f });
-  const join = (list, folder, base) => {
-    const kept = list.filter((x) => !x.other);
-    for (const f of others(folder)) {
-      const like = base(f, kept);
-      kept.push(Object.assign({}, like, { file: f, alt: [], found: f, have: true, other: true, ours: false, page: "",
-        // The list shows "label · file": a text encoder by its format (like the catalog's "int8"), the rest by name.
-        label: folder === "text_encoders" ? fmt(f) : f.replace(/\.safetensors$/i, ""), fmt: fmt(f) }));
+const setPart = (field) => (it) => { S()[field] = Object.assign({}, S()[field], { [partsKey()]: it ? it.file : "" }); };
+const PICK = {
+  dit: { folder: "diffusion_models", cur: () => ditPart(), set: pickModel },
+  te: { folder: "text_encoders", cur: () => tePart(), set: setPart("te") },
+  clip: { folder: "text_encoders", cur: () => clipPart(), set: setPart("clip"), none: () => "none" },
+  vae: { folder: "vae", cur: () => vaePart(), set: setPart("vae") },
+  cn: { folder: "controlnet", cur: () => cnPart(), set: setPart("cnModel"), none: () => EDIT_CONTROL().label },
+  lora: { folder: "loras", cur: (i) => loraInfo((S().loras[i] || {}).name), set: (it, i) => { S().loras[i].name = it.file; } },
+};
+const curFile = (kind, i = 0) => { const p = PICK[kind].cur(i); return p && p.have ? fileName(p) : ""; };
+// The text on the button of a row.
+function pickText(kind, i = 0) {
+  const f = curFile(kind, i), p = PICK[kind];
+  if (kind === "cn" && cnPart().builtin) return t(cnPart().label);
+  if (f) return baseName(f) + (needsConvert(PICK[kind].cur(i)) ? " ⚠" : "");
+  return pickItems(p.folder).length ? t("Choose a file…") : `${t("No files in the folder")} ${p.folder}`;
+}
+// What is worth knowing about a file, under the mouse.
+function pickTitle(it) {
+  if (!it) return "";
+  const m = it.model;
+  return [fileName(it), m && !m.generic && `${t("Settings of")} ${m.name}${m.role ? ` — ${t(m.role)}` : ""}`,
+    needsConvert(it) && t("Convert this file first: the engine cannot read its NVFP4 layers.")].filter(Boolean).join("\n");
+}
+let pickerClosed = { at: 0, el: null }, pickerEl = null;
+function openPicker(el, kind, i = 0) {
+  // A click on the button of the open list closed it just now (light dismiss): leave it closed.
+  if (pickerClosed.el === el && Date.now() - pickerClosed.at < 250) return;
+  const dirs = {}, box = $("filePicker"), at = el.getBoundingClientRect();
+  curFile(kind, i).split("/").slice(0, -1).reduce((p, d) => { const x = p + d + "/"; dirs[x] = true; return x; }, "");
+  S().picker = { kind, i, dirs };
+  pickerEl = el;
+  const width = Math.min(Math.max(at.width, 380), innerWidth - 16), below = innerHeight - at.bottom - 8, up = below < 220 && at.top > below;
+  Object.assign(box.style, { width: `${width}px`, left: `${Math.max(8, Math.min(at.left, innerWidth - width - 8))}px`,
+    top: up ? "auto" : `${at.bottom + 2}px`, bottom: up ? `${innerHeight - at.top + 2}px` : "auto",
+    maxHeight: `${Math.min(460, (up ? at.top : below) - 4)}px` });
+  box.showPopover();
+  Alpine.nextTick(() => (box.querySelector(".active") || box.querySelector("button") || box).focus());
+  scanModels(); // files put into the folder meanwhile show up
+}
+function pickerToggled(e) {
+  if (e.newState === "closed") { pickerClosed = { at: Date.now(), el: pickerEl }; S().picker = { kind: "", i: 0, dirs: {} }; }
+}
+function pickerRows() {
+  const { kind, i, dirs } = S().picker;
+  if (!kind) return [];
+  const items = pickItems(PICK[kind].folder), cur = curFile(kind, i), rows = [];
+  const order = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  const walk = (prefix, depth) => {
+    const inside = items.filter((x) => fileName(x).startsWith(prefix)), rest = (x) => fileName(x).slice(prefix.length);
+    const folders = [...new Set(inside.filter((x) => rest(x).includes("/")).map((x) => rest(x).split("/")[0]))].sort(order);
+    for (const d of folders) {
+      const path = prefix + d + "/";
+      rows.push({ key: path, dir: path, name: d, depth, open: !!dirs[path] });
+      if (dirs[path]) walk(path, depth + 1);
     }
-    list.splice(0, list.length, ...kept);
+    for (const x of inside.filter((x) => !rest(x).includes("/")).sort((a, b) => order(fileName(a), fileName(b)))) {
+      rows.push({ key: fileName(x), item: x, name: rest(x), depth, active: fileName(x) === cur });
+    }
   };
-  // A VAE file named "tae..." is a tiny autoencoder: it takes the numbers of the family's TAE.
-  const vaeLike = (f, list) => (/^tae/i.test(f) && list.find((v) => v.tae)) || list.find((v) => !v.tae) || {};
-  for (const fam of Object.values(MOCK.families)) {
-    join(fam.te, "text_encoders", (f, list) => list[0] || {});
-    if (fam.clip) join(fam.clip, "text_encoders", (f, list) => list[0] || {});
-    join(fam.vae, "vae", vaeLike);
-    // An unknown ControlNet joins only the families whose model can take one in sd.cpp (they have a catalog entry):
-    // the ControlNet tab must not appear for klein or Anima because of a stray file.
-    if (fam.controlnet.some((x) => !x.other)) join(fam.controlnet, "controlnet", (f, list) => list[0] || {});
-  }
-  for (const [famId, list] of Object.entries(MOCK.loras)) join(list, "loras", () => ({ strength: 1 }));
-  for (const famId of Object.keys(MOCK.families)) {
-    if (!MOCK.loras[famId]) { MOCK.loras[famId] = []; join(MOCK.loras[famId], "loras", () => ({ strength: 1 })); }
-  }
+  if (PICK[kind].none) rows.push({ key: "", none: true, name: t(PICK[kind].none()), depth: 0, active: !cur });
+  walk("", 0);
+  return rows;
+}
+function pickerDo(row) {
+  const p = S().picker;
+  if (row.dir) { p.dirs = Object.assign({}, p.dirs, { [row.dir]: !p.dirs[row.dir] }); return; }
+  PICK[p.kind].set(row.none ? null : row.item, p.i);
+  $("filePicker").hidePopover();
+}
+function pickerKey(e) {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const all = [...$("filePicker").querySelectorAll("button")];
+  (all[all.indexOf(document.activeElement) + step] || all[step > 0 ? 0 : all.length - 1] || document.body).focus();
 }
 
 // Peak RAM of the whole job. sd.cpp loads and frees the parts one after another, so the peak is the largest
@@ -1168,38 +942,45 @@ function addOtherFiles(found) {
 function ramPeak() {
   const m = model(), cn = S().mode === "controlnet" ? cnPart() : null;
   const { w, h } = outputSize(), area = (w * h) / (512 * 512);
-  let dit = m.ramGB[wclass(weightsOf(m), m)];
+  let dit = ramOf(ditPart());
   if (S().loras.some((l) => l.on)) dit += m.ramLoraGB || 0;
-  if (cn) dit += cn.ramAddGB ?? cn.gb ?? 0;
-  // A text encoder file bigger than the catalog's (the bf16 qwen_3_4b, 8.04 GB, in place of int8 4.42) adds its
-  // extra size: home, klein on the GT 1030, sd-server peak 8.28 GB with it, the panel said 4.3 (2026-12-19).
-  const tp = tePart(), teReal = tp.have && SIZES.get(fileName(tp));
-  const te = (tp.ramGB ?? tp.gb) + Math.max(0, teReal ? teReal - tp.gb : 0);
-  const vae = vaePart().gb + (vaePart().buf512 || 0) * area;
+  if (cn) dit += cn.gb;
+  const te = ramOf(tePart()), vae = vaePart().gb + vaeCost().buf512 * area;
   // A card with little memory runs with --offload-to-cpu (sdcpp.Tuning: under 6 GB): the model, the text encoder and
   // the VAE all stay in RAM at once. Home, GT 1030, klein int4 (2.02 GB file): 5.75 GB with the int8 encoder
   // (4.42 GB), 8.28 GB with bf16 (8.04 GB), 6.18 GB at 1024x1024 instead of 512. Fitted on those three:
   // model + 0.7 x encoder + VAE + 0.3 GB, plus 0.14 GB per extra 512x512 of picture.
   const g = HW().gpu && HW().vramGB > 0 && HW().vramGB < 6;
   if (g) {
-    const real = (p) => (p.have && SIZES.get(fileName(p))) || p.gb || 0;
-    const off = real(ditPart()) + 0.7 * (real(tp) || te) + real(vaePart()) + 0.3 + 0.14 * Math.max(0, area - 1)
-      + (cn ? cn.ramAddGB ?? cn.gb ?? 0 : 0);
+    const off = ditPart().gb + 0.7 * te + vaePart().gb + 0.3 + 0.14 * Math.max(0, area - 1) + (cn ? cn.gb : 0);
     return Math.round(off * 10) / 10;
   }
   return Math.round(Math.max(te, dit, vae) * 10) / 10;
 }
 function fit() {
   const need = ramPeak(), have = HW().ramGB;
-  if (need <= have * 0.6) return ["ok", "Fits your PC"];
-  if (need <= have * 0.9) return ["warn", "Tight: close other apps"];
-  return ["bad", "Too big: use int4"];
+  if (need > have * 0.9) return ["bad", wclass() === "int4" ? "Too big for this PC" : "Too big: use int4"];
+  if (need > have * 0.6) return ["warn", "Tight: close other apps"];
+  // The card's memory only decides the speed: what does not fit there stays in RAM.
+  const hw = HW(), gb = ditPart().gb;
+  if (hw.gpu && hw.vramGB > 0 && gb + 1.5 > hw.vramGB) return ["ok", "Works; part stays in RAM"];
+  return ["ok", "Fits your PC"];
 }
 
 // A speed preset sets the whole sampling row; editing that row afterwards un-highlights the preset.
 function setSpeed(sp) {
   const m = model();
   Object.assign(S(), { speed: sp.id, steps: sp.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler });
+}
+// Any number of steps, in the counter after the presets (user, 2026-12-23).
+const MAX_STEPS = 100;
+const customSteps = () => !model().speeds.some((x) => x.id === S().speed && x.steps === S().steps);
+// An empty or wrong entry goes back to the preset's steps.
+function fixSteps() {
+  const m = model(), n = Math.round(Number(S().steps)), sp = m.speeds.find((x) => x.id === S().speed) || m.speeds[0];
+  S().steps = n >= 1 ? Math.min(MAX_STEPS, n) : sp.steps;
+  const same = m.speeds.find((x) => x.steps === S().steps);
+  if (same) S().speed = same.id; // typing 8 lights "Normal · 8"
 }
 function resetAdvanced() {
   const m = model();
@@ -1226,6 +1007,14 @@ function sizeNote() {
   return S().input ? `${base} ${w}×${h}` : base;
 }
 
+// Decoding and encoding at 512x512 by hardware (seconds; they grow with area^decodeExp) and the decoder's memory in GB.
+// Usual 8x VAEs with 16-32 channels are alike: measured 15.6-20 s on the i3-12100 and 15.6-17.9 s on the GT 1030; a tiny
+// one (taef1, taef2, taew2_1) 1.7-3.5 s. Which one it is, is seen from the size of the file.
+const FULL_VAE = { decode512: { "cpu": 16.1, "cuda-gt1030": 15.7, "vulkan-gt1030": 12.7 }, decodeExp: { "cuda-gt1030": 1.23 },
+  encode512: { "cpu": 7.7, "cuda-gt1030": 7.4 }, buf512: 1.66 };
+const TINY_VAE = { decode512: { "cpu": 1.8, "cuda-gt1030": 2.6 }, decodeExp: { "cuda-gt1030": 1.23 }, encode512: { "cpu": 7.7, "cuda-gt1030": 7.4 }, buf512: 0.48 };
+const vaeCost = () => (taeDecode() ? TINY_VAE : FULL_VAE);
+
 // The time of one picture in parts, so the progress line can count down from the real step rate.
 // Cost factor at this area from measured [area, factor] points: straight lines between them on a log-log scale,
 // the nearest segment past either end.
@@ -1237,9 +1026,20 @@ function areaFromPoints(pts, area) {
   return f0 * Math.pow(area / a0, k);
 }
 
-function estimateParts() {
-  const { w, h } = outputSize();
-  const area = (w * h) / (512 * 512), hw = HW().key;
+// The catalog's times were measured on two PCs. exactHW: this is one of them. Any other PC borrows the row of the
+// nearest one as a first guess (a processor scaled by its threads), marked as rough, until its first picture.
+const MEASURED_CPU = /i3-12100/, MEASURED_GPU = ["cuda-gt1030", "vulkan-gt1030"];
+const exactHW = (hw = HW()) => (hw.gpu ? MEASURED_GPU.includes(hw.key) : MEASURED_CPU.test(hw.cpu));
+const rateKey = (hw = HW()) => (!hw.gpu ? "cpu" : MEASURED_GPU.includes(hw.key) ? hw.key : "cuda-gt1030");
+// Measured on the same i3 with the other builds (office, Anima int8): VNNI 4.73 s/step, AVX2 only 8.7 (x1.84),
+// neither 93 (x20).
+const guessScale = (hw = HW(), wc = "") => (exactHW(hw) ? 1 : pcFactor(hw, wc) || (hw.gpu ? 1
+  : Math.pow(8 / Math.max(1, hw.threads || 8), 0.7) * ({ old: 20, mid: 1.84 }[hw.gen] || 1)));
+
+// o: another choice to estimate instead of the picked one: {weights, size: {w, h}} (fasterChoice).
+function estimateParts(o = {}) {
+  const { w, h } = o.size || outputSize(), wt = o.weights || weightsOf();
+  const area = (w * h) / (512 * 512), hw = rateKey(), exact = exactHW(), guess = guessScale(HW(), wclass(wt));
   let steps = Number(S().steps) || 1;
   // With a starting picture sd.cpp runs floor(steps x strength) + 1 steps, at most all of them
   // (home, T1, 8 steps: 0.3 -> 3, 0.6 -> 5, 0.75 and 0.8 -> 7). Below strength 1 the engine keeps it to steps - 1
@@ -1253,22 +1053,24 @@ function estimateParts() {
   const points = (m.areaPoints || {})[hw];
   // The s/step at 512x512 measured on this PC (rule 1: any hardware) wins over the catalog; without it and without
   // catalog numbers for this hardware the estimate is rough (another PC's numbers).
-  const wc = wclass(weightsOf(m), m), learned = learnedStep(m), catalog = (m.secPerStep512[hw] || {})[wc];
-  const rough = learned == null && catalog == null;
+  const wc = wclass(wt, m), learned = learnedStep(m, wt), catalog = (m.secPerStep512[hw] || {})[wc];
+  const rough = learned == null && (catalog == null || !exact);
   let mult = (points ? areaFromPoints(points, area) : Math.pow(area, exp)) * (S().cfg > 1 ? 2 : 1);
   const slow = m.slowdown[hw] || m.slowdown.cpu;
-  if (S().mode === "controlnet" && S().controls.length) mult *= cnPart().slowdown ?? slow.controlnet;
+  if (S().mode === "controlnet" && S().controls.length) mult *= slow.controlnet;
   if (S().mode === "edit") mult *= slow.edit || 2;
-  if (S().loras.some((l) => l.on) || speedLora()) mult *= slow.lora;
+  if (S().loras.some((l) => l.on)) mult *= slow.lora;
   // A weight this hardware has no number for takes the CPU's (rough), never NaN.
-  let perStep = (learned ?? row[wc] ?? (m.secPerStep512.cpu || {})[wc] ?? row.int8) * mult;
+  let perStep = (learned ?? (row[wc] ?? (hw === "cpu" ? null : row.int8) ?? (m.secPerStep512.cpu || {})[wc] ?? row.int8) * guess) * mult;
   const sec = (table, fallback) => (table || {})[hw] ?? fallback;
-  const vae = vaePart(), decode512 = sec(vae.decode512, (vae.decode512 || {}).cpu ?? 16);
-  const tae = fam().vae.find((v) => v.tae || (fam().previewVae && v.preview512));
-  const preview = S().livePreview && tae ? sec(tae.preview512, tae.preview512.cpu) * area : 0;
-  // Without a preview cost for this hardware the CPU's is a guess; a step learned through it would be wrong
-  // (home: 10.8 s/step with the preview on the GT 1030 minus the CPU's 3 s gave 7.73 instead of ~9.4).
-  const previewKnown = !preview || (tae.preview512 || {})[hw] != null;
+  const vae = vaeCost(), decode512 = sec(vae.decode512, vae.decode512.cpu);
+  // The built-in preview costs nothing that can be measured; one by a file or by the VAE is a rough guess, so on the
+  // PCs of the catalog, whose steps are learned without the preview, nothing is learned from such a picture.
+  let preview = !S().livePreview || !taeOf() ? 0 : (taeFile() ? TINY_VAE.decode512.cpu : decode512) * area * guess;
+  const previewKnown = !preview || !exact;
+  // On a PC that is not in the catalog the preview's own cost is unknown, so steps are learned with it inside
+  // (speedKey keeps the two apart).
+  if (!exact && learned != null) preview = 0;
   perStep += preview;
   // A starting picture (or the ControlNet hint) is encoded by the VAE first.
   const picture = ["img2img", "edit", "inpaint", "outpaint"].includes(S().mode) || (S().mode === "controlnet" && S().controls.length);
@@ -1279,38 +1081,91 @@ function estimateParts() {
   // took 19.6 s with the preview, area^1.17 (fitted at 768 and 1024 squares) gives 21.7.
   // Edit: the text encoder also reads the picture (Mage-Flow GT 1030: 9.3 s against 4).
   const prompt = S().mode === "edit" && m.promptEditSec ? sec(m.promptEditSec, sec(m.promptSec, 2.5)) : sec(m.promptSec, 2.5);
-  return { steps, perStep, before: prompt + encode, decode: decode512 * Math.pow(area, sec(vae.decodeExp, 1)), mult, preview, previewKnown, rough };
+  const other = exact ? 1 : learnedOver(m) ?? guess; // the parts around the steps, scaled to this PC
+  return { steps, perStep, before: (prompt + encode) * other, decode: decode512 * Math.pow(area, sec(vae.decodeExp, 1)) * other,
+    mult, preview, previewKnown, rough, exact, other, speedKey: speedKey(m, wt), overKey: overKey(m), unknown: rough && (!!m.generic || (!!HW().gpu && !exact && !pcFactor())) };
 }
 
 // Speeds measured on this PC: s/step at 512x512, CFG 1, no LoRA / ControlNet / Edit and no preview, by hardware,
 // model and weights. Kept in the browser.
 const SPEED_KEY = "sdengine-speed-2"; // -2: steps learned before the preview fix are dropped
-const speedKey = (m = model()) => `${HW().key || "cpu"}|${m.id}|${weightName(weightsOf(m), m)}`;
+// Models outside our list have nothing in common: each file keeps its own times.
+const speedId = (m, w = weightsOf(m)) => (m.generic && m.dit[w] ? `other:${stemOf(w)}` : m.id);
+const speedKey = (m = model(), w = weightsOf(m)) => `${HW().key || "cpu"}|${speedId(m, w)}|${weightName(w, m)}` + (!exactHW() && S().livePreview ? "|preview" : "");
+const overKey = (m = model()) => `${HW().key || "cpu"}|${speedId(m)}|over`;
 // Each key keeps the last 5 measures; the estimate takes their lower median, so one slow run (another program
 // using the card: home, Kontext on the GT 1030, 85 s/step instead of 41) does not double the next estimates.
-function learnedStep(m = model()) {
+const learnedStep = (m = model(), w = weightsOf(m)) => learnedValue(speedKey(m, w));
+// How the time around the steps (prompt, encode, decode) compares with the catalog's; null before the first picture.
+const learnedOver = (m = model()) => learnedValue(overKey(m));
+function learnedValue(key) {
   void S().learnTick; // localStorage is not reactive: this makes the estimate and the report follow new measures
   let v;
-  try { v = (JSON.parse(localStorage.getItem(SPEED_KEY)) || {})[speedKey(m)]; } catch { return null; }
+  try { v = (JSON.parse(localStorage.getItem(SPEED_KEY)) || {})[key]; } catch { return null; }
   if (v == null) return null;
   const a = [].concat(v).filter((x) => x > 0).sort((x, y) => x - y);
   return a.length ? a[Math.floor((a.length - 1) / 2)] : null;
 }
-function learnStep(perStep, est) {
+// est: estimateParts() of this job, before it ran; seconds: the whole job.
+function learnStep(perStep, est, seconds) {
   if (!est.previewKnown) return;
-  const base = (perStep - est.preview) / est.mult;
-  if (!(base > 0) || !isFinite(base)) return;
+  learnValue(est.speedKey, (perStep - (est.exact ? est.preview : 0)) / est.mult);
+  const around = (est.before + est.decode) / est.other;
+  if (!est.exact && seconds > 0 && around > 0) learnValue(est.overKey, Math.max(0.1, seconds - est.steps * perStep) / around);
+}
+function learnValue(k, value) {
+  if (!(value > 0) || !isFinite(value)) return;
   let all = {};
   try { all = JSON.parse(localStorage.getItem(SPEED_KEY)) || {}; } catch { /* a broken entry is replaced */ }
-  const k = speedKey();
-  all[k] = [].concat(all[k] ?? []).concat(Math.round(base * 100) / 100).slice(-5);
+  all[k] = [].concat(all[k] ?? []).concat(Number(value.toPrecision(3))).slice(-5);
   localStorage.setItem(SPEED_KEY, JSON.stringify(all));
   S().learnTick++; // the estimate and the report read it again
 }
 
-function estimateSeconds() {
-  const p = estimateParts();
+function estimateSeconds(o) {
+  const p = estimateParts(o);
   return p.before + p.steps * p.perStep + p.decode;
+}
+
+// Nobody waits 15 minutes for a picture (user, 2026-12-23: bf16 on the i3 took 907 s, int8 106 s). When one takes more
+// than 5, the panel offers the nearest choice that does not: other weights from the folder first, then a smaller size.
+// Nothing is forbidden. {weights, side (null: keep the size), sec}, or null when there is nothing clearly faster.
+const LONG_WAIT_SEC = 300;
+function fasterChoice() {
+  if (S().mode === "quant" || estimateParts().unknown) return null;
+  if (!weightsOf()) return null;
+  const now = estimateSeconds();
+  if (now <= LONG_WAIT_SEC) return null;
+  const m = model(), cur = weightsOf(m), ram = (w) => ramOf(m.dit[w]), { w, h } = outputSize();
+  const weights = siblings(m, cur).filter((x) => x === cur || (partOK(m.dit[x]) && (ram(x) <= ram(cur) || ram(x) <= HW().ramGB * 0.6)));
+  const smaller = usesRatio() ? sides().filter((x) => { const p = presetSize(undefined, x); return p.w * p.h < w * h; }).reverse() : [];
+  let best = null;
+  for (const side of [null, ...smaller]) {
+    for (const x of weights) {
+      const sec = estimateSeconds({ weights: x, size: side ? presetSize(undefined, side) : undefined });
+      if (sec < (best ? best.sec : now * 0.7)) best = { weights: x, side, sec };
+    }
+    if (best && best.sec <= LONG_WAIT_SEC) break;
+  }
+  return best;
+}
+function fasterText() {
+  const f = fasterChoice();
+  if (!f) return "";
+  const p = f.side && presetSize(undefined, f.side);
+  return `${t("Faster")}: ${[f.weights !== weightsOf() && weightName(f.weights), p && `${p.w}×${p.h}`].filter(Boolean).join(", ")}, ~${fmtTime(f.sec)}`;
+}
+// 1024x1024 loses the Vulkan device of a GT 1030 2 GB in 2 runs of 3 (the engine restarts, the picture is lost), 896x896
+// passes (home, 2026-12-23). Only on Windows: the same card on Linux made it in 5 starts of 5. A warning only.
+function vulkanTooBig() {
+  const { w, h } = outputSize();
+  return S().mode !== "quant" && HW().os === "windows" && HW().backend === "Vulkan" && smallCard() && w * h > 896 * 896;
+}
+function useFaster() {
+  const f = fasterChoice();
+  if (!f) return;
+  S().weights = f.weights;
+  if (f.side) Object.assign(S(), { side: f.side, custom: null });
 }
 
 function fmtTime(sec) {
@@ -1320,10 +1175,127 @@ function fmtTime(sec) {
 }
 
 function estimateText() {
+  // A card we never measured can be 100 times faster than ours: no number is better than a wrong one.
+  if (estimateParts().unknown) return model().generic ? t("The time is known after the first picture") : t("The time on this graphics card is known after the first picture");
   const n = Number(S().count) || 1, sec = estimateSeconds();
   return `${t("Estimated on this PC")}: ~${fmtTime(sec)} ${t("per image")}` + (n > 1 ? `, ~${fmtTime(sec * n)} ${t("for")} ${n}` : "") +
     (estimateParts().rough ? ` (${t("rough until the first picture")})` : "");
 }
+
+// ---- The PC test (user, 2026-12-22): on the first start, up to 3 minutes. Two cards with the same memory can differ
+// many times in speed, and no table of names keeps up, so a short real picture is made with each kind of weights that
+// is in the folder. The result sets the weights, the picture size and the time estimates of every model.
+// s.pcTest = { "<device key>": { speed: { int8: 1.4 }, seconds } }: speed is the time against the catalog's row
+// (rateKey), so it carries over to the other models; {skipped: true}: "Later".
+const PC_TEST_SEC = 180;
+const pcResult = (hw = HW()) => (S() && (S().pcTest || {})[hw.key]) || null;
+const pcSpeed = (hw = HW()) => (pcResult(hw) || {}).speed || {};
+const pcFactor = (hw = HW(), wc = "") => { const sp = pcSpeed(hw); return sp[wc] || sp.int8 || sp.int4 || sp.mixed || sp.original || 0; };
+const pcTestReady = () => (engineReady() || (S().engine.status === "off" && /^files not found/.test(S().engine.error))) && !missing().length && bundle().every((b) => partOK(b.part));
+const pcTestOffer = () => !S().running && S().mode !== "quant" && S().engine.server && !sdcppNeeded() && !offerShown() && !pcResult();
+// The largest size whose picture at the model's usual speed takes at most 400 s on this PC (a 768x768
+// Z-Image takes ~310 s on both our test PCs, plus a margin for a busy PC); 0: not tested here.
+function measuredSide(m, hw) {
+  if (!pcResult(hw)) return 0;
+  const wc = wclass(bestFile(m, hw), m), f = pcFactor(hw, wc);
+  if (!f) return 0;
+  const rk = rateKey(hw), row = m.secPerStep512[rk] || m.secPerStep512.cpu, one = (row[wc] ?? row.int8 ?? row.int4) * f;
+  const sp = m.speeds.find((x) => x.id === m.defaultSpeed) || m.speeds[0], exp = (m.areaExp || {})[rk] ?? 1.17;
+  const time = (side) => sp.steps * one * Math.pow((side * side) / (512 * 512), exp) * (m.cfg > 1 ? 2 : 1);
+  return [1024, 768].find((x) => x <= m.size.maxSide && time(x) <= 400 && !(x > 768 && smallCard(hw))) || 512;
+}
+function pcTestSkip() { S().pcTest = Object.assign({}, S().pcTest, { [HW().key]: { skipped: true } }); }
+async function pcTest() {
+  const s = S();
+  if (s.running) return;
+  if (missing().length) return downloadMissing();
+  const m = model(), hw = HW(), rk = rateKey(hw), t0 = Date.now(), spent = () => (Date.now() - t0) / 1000;
+  // The weights to try: what is in the folder, the default first, then the fastest candidates; the original only
+  // where it may become the default.
+  const by = (c) => siblings(m).find((w) => m.dit[w].cls === c && partOK(m.dit[w]));
+  const list = [bestFile(m, hw), by("int4"), by("int8"), by("mixed")].filter((w, i, a) => w && a.indexOf(w) === i);
+  if (!list.length) list.push(weightsOf(m));
+  const speed = {};
+  let toProcessor = false, next = 0;
+  Object.assign(run, { skip: false, stop: false });
+  s.running = true;
+  s.progress = 0;
+  try {
+    for (const w of list) {
+      const wc = wclass(w, m), known = Object.values(speed);
+      // The next one is started only if it should finish in time, judged by the slowest so far.
+      if (known.length && spent() + next * 1.2 > PC_TEST_SEC) break;
+      s.progressText = `${t("Checking this PC")} · ${wc}`;
+      await useFiles(Object.assign(engineFiles(), { diffusion_model: w }));
+      const began = spent(), row = m.secPerStep512[rk] || m.secPerStep512.cpu;
+      const { id } = await api("POST", "/api/generate", { mode: "create", prompt: "a lighthouse on a rocky coast at sunset, photo",
+        negative: "", width: 512, height: 512, seed: 42, steps: 3, cfg: 1, sampler: "euler", scheduler: "simple", preview: false,
+        loras: [], guidance: m.guidance || 0 });
+      currentJob = id;
+      let job, a = null, b = null, late = false, stopping = false;
+      for (;;) {
+        await sleep(300);
+        job = await api("GET", `/api/jobs/${id}`);
+        if (job.step >= 1 && !a) a = b = { step: job.step, at: job.elapsed };
+        else if (a && job.step > b.step) b = { step: job.step, at: job.elapsed };
+        s.progress = Math.min(99, (spent() / PC_TEST_SEC) * 100);
+        s.progressText = `${t("Checking this PC")} · ${wc} · ${Math.round(spent())} s`;
+        // Only the first format makes the whole picture (that proves this PC can); the others stop after their
+        // second step: cancelled at step 1, the engine still finishes the one it is in.
+        const enough = known.length > 0 && !!a;
+        if ((run.stop || run.skip || enough || spent() > PC_TEST_SEC) && !stopping) { stopping = true; late = !enough; cancelJob(); }
+        if (["completed", "failed", "cancelled"].includes(job.status)) break;
+      }
+      currentJob = "";
+      if (run.stop || run.skip) return;
+      if (job.status === "failed") {
+        const failed = await jobError(job);
+        if (known.length) break; // what was measured before it stays
+        throw failed;
+      }
+      if (known.length && a && b.step === a.step && !late) b = { step: a.step + 1, at: job.elapsed };
+      // Out of time before two steps were seen: at least that slow.
+      const step = b && b.step > a.step ? (b.at - a.at) / (b.step - a.step) : a ? a.at : spent() - began;
+      next = (a ? a.at : 0) + step; // loading, the prompt and two steps
+      speed[wc] = Number((step / (row[wc] ?? row.int8 ?? row.int4)).toPrecision(3));
+      if (b && b.step > a.step && (exactHW(hw) || !s.livePreview)) learnValue(speedKey(m, w), step);
+      if (late) break;
+    }
+    s.pcTest = Object.assign({}, s.pcTest, { [hw.key]: { speed, seconds: Math.round(spent()) } });
+    s.weights = bestFile(m);
+    s.side = defaultSide(m);
+    s.progressText = "";
+  } catch (e) {
+    const text = `${t("The check of this PC failed")}: ${e.message}`;
+    // A graphics card that cannot make even the test picture is a result too: offer the processor.
+    if (onGPU()) toProcessor = confirm(`${text}\n\n${t("The graphics card engine failed. Check the processor instead? It is slower but works on any PC.")}`);
+    else alert(text);
+  } finally {
+    currentJob = "";
+    s.running = false;
+    s.progressText = "";
+  }
+  if (!toProcessor) return;
+  try {
+    await toCPU();
+  } catch (e) {
+    return alert(`${t("engine failed")}: ${e.message}`);
+  }
+  return pcTest();
+}
+// What would make the test (and every picture) slower than this PC can do. Free memory is judged only on the card,
+// before the first picture: later the engine itself holds the weights.
+function pcWarnings() {
+  const l = S().live, out = [];
+  if (!l) return out;
+  if (l.battery) out.push(t("The laptop runs on its battery: connect the charger, it is slower without it."));
+  if (l.free_ram_gb && l.free_ram_gb < ramPeak() + 1) {
+    out.push(`${t("Little free memory.")} ${t("free")}: ${l.free_ram_gb.toFixed(1)} GB, ${t("needed")}: ~${ramPeak()} GB`);
+  }
+  return out;
+}
+// "int8 · 768x768": what the test chose, for the line in Settings.
+const pcTestText = () => { const r = pcResult(); return r && r.speed ? `${t("Checked")}: ${Object.keys(r.speed).join(", ")} · ${r.seconds} s` : t("Not checked yet"); };
 
 // Style sets in the Fooocus JSON format: [{name, prompt with "{prompt}", negative_prompt}].
 // Names look like "pa-<category>-<words>"; previews are <name with "_">.webp next to the set.
@@ -1385,8 +1357,9 @@ function toggleStyle(name) {
 let uid = 1;
 function addLora() {
   if (S().loras.length >= 3) return;
-  const first = loraList()[0];
-  S().loras.push({ id: Date.now() + uid++, name: first.file, weight: first.strength, on: true });
+  const first = inFolder("loras")[0];
+  if (!first) return;
+  S().loras.push({ id: Date.now() + uid++, name: first.file, weight: 1, on: true });
 }
 // The type buttons above the preview change the selected control image (or add one).
 const curControl = () => S().controls[S().selControl];
@@ -1518,8 +1491,10 @@ function previewEmptyClick() {
 
 // Canny edges, ported from stable-diffusion.cpp (MIT, Copyright (c) 2023 leejet): sd::preprocess_canny in
 // src/core/util.cpp with its helpers in src/runtime/preprocessing.hpp, at the defaults of DGL image::canny
-// (high 0.08, low 0.04, weak 0.5, strong 1). Home and office tested ControlNet with that map (item 10, T7),
-// so the map made here is the same; the port keeps sd.cpp's quirks (direction bins, 6-neighbour check).
+// (high 0.08, low 0.04, weak 0.5, strong 1). Three faults of the original are fixed here (user, 2026-12-24): the
+// angle ranges were compared the wrong way round and with the wrong neighbours, so some near-vertical edges vanished
+// and others came out 6 pixels thick; two of the 8 neighbours of a weak edge were not looked at; values below the low
+// threshold stayed as a faint haze.
 function edges(img, w, h, high = 0.08, low = 0.04, weak = 0.5, strong = 1) {
   const c = document.createElement("canvas");
   c.width = w;
@@ -1570,21 +1545,20 @@ function edges(img, w, h, high = 0.08, low = 0.04, weak = 0.5, strong = 1) {
       const i = y * w + x;
       let a = (Math.atan2(iY[i], iX[i]) * 180) / Math.PI;
       if (a < 0) a += 180;
-      let q = 1, p = 1;
-      if ((0 >= a && a < 22.5) || (157.5 >= a && a <= 180)) { q = G[i + w]; p = G[i - w]; }
-      else if (22.5 >= a && a < 67.5) { q = G[i - w + 1]; p = G[i + w - 1]; }
-      else if (67.5 >= a && a < 112.5) { q = G[i + 1]; p = G[i - 1]; }
-      else if (112.5 >= a && a < 157.5) { q = G[i - w - 1]; p = G[i + w + 1]; }
-      r[i] = G[i] >= q && G[i] >= p ? G[i] : 0;
+      // The step to the next pixel along the gradient; iY is positive when it is brighter above.
+      const d = a < 22.5 || a >= 157.5 ? 1 : a < 67.5 ? 1 - w : a < 112.5 ? -w : -w - 1;
+      // Of two equal neighbours (a sharp edge lies between them) one is kept: lines one pixel wide. The tolerance is
+      // for rounding, which would keep both or none.
+      r[i] = G[i] > G[i + d] + 1e-5 && G[i] >= G[i - d] - 1e-5 ? G[i] : 0;
     }
   }
-  // Hysteresis (threshold_hystersis): values below the low threshold keep their (small) value.
+  // Hysteresis (threshold_hystersis).
   let rmax = -Infinity;
   for (let i = 0; i < n; i++) rmax = Math.max(rmax, r[i]);
   const ht = rmax * high, lt = ht * low;
   for (let i = 0; i < n; i++) {
     if (r[i] >= ht) r[i] = strong;
-    else if (r[i] <= ht && r[i] >= lt) r[i] = weak;
+    else r[i] = r[i] > 0 && r[i] >= lt ? weak : 0;
   }
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) if (!(x >= 3 && x <= w - 3 && y >= 3 && y <= h - 3)) r[y * w + x] = 0;
@@ -1594,7 +1568,8 @@ function edges(img, w, h, high = 0.08, low = 0.04, weak = 0.5, strong = 1) {
       const i = y * w + x;
       if (r[i] !== weak) continue;
       const near = r[i - w + 1] === strong || r[i + 1] === strong || r[i - w] === strong ||
-        r[i + w] === strong || r[i - w - 1] === strong || r[i - 1] === strong;
+        r[i + w] === strong || r[i - w - 1] === strong || r[i - 1] === strong ||
+        r[i + w - 1] === strong || r[i + w + 1] === strong;
       r[i] = near ? strong : 0;
     }
   }
@@ -1657,13 +1632,16 @@ async function renderPreview() {
   base.height = img.height;
   g.drawImage(img, 0, 0);
   if (s.mode === "inpaint") {
+    const drawn = s.mask ? await loadImage(s.mask) : null; // first, so that nothing is painted over meanwhile
     if (maskC.width !== img.width || maskC.height !== img.height) {
       maskC.width = img.width;
       maskC.height = img.height;
     }
-    const mg = maskCtx();
+    // This canvas, not maskCtx()'s own choice: with the full-screen editor open that is the editor's (user, 2026-12-24:
+    // a mask painted there was missing here afterwards).
+    const mg = maskCtx(maskC);
     mg.clearRect(0, 0, maskC.width, maskC.height);
-    if (s.mask) mg.drawImage(await loadImage(s.mask), 0, 0);
+    if (drawn) mg.drawImage(drawn, 0, 0);
   }
 }
 
@@ -1886,9 +1864,9 @@ const run = { skip: false, stop: false };
 
 function checkInputs() {
   const s = S();
-  if (s.mode !== "quant" && !bundleOK()) return `${t("Missing files")}: ${missing().map(t).join(", ")}`;
+  if (s.mode !== "quant" && !bundleOK()) return PICK_FIRST;
   if (s.mode === "controlnet") {
-    if (!cnPart() || !cnPart().have) return "The ControlNet model is not installed.";
+    if (!cnPart() || !cnPart().have) return "Pick a ControlNet file for this mode.";
     if (!s.controls.some((c) => c.image)) return "Add a control image first.";
   }
   if (["img2img", "edit", "inpaint", "outpaint"].includes(s.mode) && !s.input) return "Add an input image first.";
@@ -1903,6 +1881,7 @@ async function generate() {
   if (s.mode === "quant") return runConvert();
   const problem = checkInputs();
   if (problem) {
+    if (problem === PICK_FIRST) return downloadMissing();
     alert(t(problem));
     return;
   }
@@ -1920,7 +1899,6 @@ async function generate() {
   }
   if (s.engine.server && !engineReady()) {
     if (s.engine.status !== "off" || sdcppNeeded()) return alert(engineText());
-    if (missing().length) return downloadMissing();
     try {
       s.progressText = t("loading the picked model files…");
       await useFiles();
@@ -1959,13 +1937,13 @@ async function generate() {
     await composeResult(canvas, seed, 0);
     nextSeed();
     addToGallery(canvas, {
-      mode: s.mode, prompt: s.prompt, model: model().name, weights: weightName(), seed, steps, cfg: s.cfg,
+      mode: s.mode, prompt: s.prompt, model: modelName(), weights: weightName(), seed, steps, cfg: s.cfg,
       sampler: s.sampler, scheduler: s.scheduler, size: `${canvas.width}x${canvas.height}`,
       styles: stylesOn() ? [...s.styles] : [], finalPrompt: styledPrompt().prompt, loras: s.loras.filter((l) => l.on).map((l) => `${l.name}:${l.weight}`),
     });
   }
   s.running = false;
-  if (run.stop && gallery.length) showFromGallery(active);
+  if (run.stop && gallery[active]) showFromGallery(active);
 }
 const SEED_MODES = [
   { id: "fixed", label: "fixed" }, { id: "increment", label: "+1" },
@@ -1998,7 +1976,7 @@ function stopRun() {
 // ControlNet needs a ControlNet file: engine.control_net in config.json or one picked in the ControlNet tab.
 const engineModes = () => {
   const cn = cnPart();
-  return ["create", "img2img", "inpaint", "outpaint"].concat(model().edit ? ["edit"] : [],
+  return ["create", "img2img", "inpaint", "outpaint"].concat(["edit"],
     S().engine.control || (cn && cn.have) ? ["controlnet"] : []);
 };
 const engineReady = () => S().engine.status === "ready";
@@ -2154,8 +2132,15 @@ async function api(method, path, body) {
   return data;
 }
 
+let watching = false, offerDone = false;
 async function watchEngine() {
+  if (watching) return;
+  watching = true;
+  try { await watchEngineLoop(); } finally { watching = false; }
+}
+async function watchEngineLoop() {
   for (;;) {
+    const loading = offerLoading();
     try {
       const st = await api("GET", "/api/status");
       // The folders are read as soon as the server answers, also while the engine is off (files missing).
@@ -2164,24 +2149,34 @@ async function watchEngine() {
       S().outputDir = st.output_dir || "";
       S().version = st.version || "";
       S().sdcpp = st.sdcpp || null;
+      if (loading && S().sdcpp && !S().sdcpp.offer) offerDone = true;
       S().sdcppBuild = st.sdcpp_build || null;
+      S().live = st.live || null;
+      S().threads = st.threads || 0; // 0: all of them
+      S().extraDirs = st.extra_model_dirs || [];
+      S().driver = ((((st.hardware || {}).gpus || []).find((g) => g.driver)) || {}).driver || "";
       applyHardware(st);
       if (first) {
+        restoreGallery();
         await scanModels();
-        // The first look picks a model whose files are all there, not Z-Image with crosses and an error at the top
-        // while klein and Anima lie complete in the folders (home, beta test 2026-12-19).
-        if (!modelComplete(model())) {
-          const m = MOCK.models.find(modelComplete);
-          if (m) S().model = m.id;
-        }
       }
     } catch (e) {
       S().engine = { status: "off", error: "", server: false }; // a plain file server (no /api/): the mockup
     }
     const st = S().engine.status, b = S().sdcpp;
-    const waiting = b && !b.installed; // the engine starts by itself once its download is done
+    const waiting = b && (!b.installed || offerLoading()); // the engine starts by itself once its download is done
+    // The downloaded faster engine is used as soon as no picture is being made.
+    if (offerDone && st === "ready" && !S().running) {
+      offerDone = false;
+      await setBackend("auto");
+      continue;
+    }
     if ((st === "off" || st === "failed") && !waiting) return;
-    await sleep(st === "ready" ? 10000 : waiting && b.download.state !== "downloading" ? 3000 : 1000);
+    const pause = st === "ready" && !offerDone ? 10 : waiting && !b.installed && b.download.state !== "downloading" ? 3 : 1;
+    for (let i = 0; i < pause; i++) {
+      await sleep(1000);
+      if (offerLoading()) break;
+    }
   }
 }
 
@@ -2197,10 +2192,15 @@ function sdcppFor() {
 function sdcppSize(n) {
   return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
 }
+// A faster engine this PC can download while it works with the one it has (CUDA on Linux).
+const sdcppOffer = () => (S().sdcpp || {}).offer || null;
+const offerLoading = () => !!sdcppOffer() && sdcppOffer().download.state === "downloading";
+const offerShown = () => !!sdcppOffer() && (!S().offerLater || offerLoading());
 async function sdcppDownload() {
   try {
     await api("POST", "/api/sdcpp/download");
-    S().sdcpp.download = { state: "downloading", done: 0, total: S().sdcpp.size };
+    const what = sdcppOffer() || S().sdcpp;
+    what.download = { state: "downloading", done: 0, total: what.size };
     watchEngine();
   } catch (e) {
     alert(e.message);
@@ -2226,7 +2226,7 @@ function engineText() {
   if (e.status === "restarting") return t("engine restarting…");
   if (e.status === "failed") return `${t("engine failed")}: ${e.error}`;
   // config.json names other files than the folders have: the engine starts with the picked ones on Generate.
-  if (e.server && /^files not found/.test(e.error) && !sdcppNeeded() && bundleOK()) return t("engine starts with the picked files on Generate");
+  if (e.server && /^files not found/.test(e.error) && !sdcppNeeded()) return t(bundleOK() ? "engine starts with the picked files on Generate" : PICK_FIRST);
   if (e.error) return `${t("engine off")}: ${t(e.error)}`; // e.g. model files missing: say which
   return t("mockup: generation is simulated");
 }
@@ -2236,18 +2236,13 @@ function engineText() {
 // The ControlNet goes only to ControlNet jobs: once it has run, sd-server keeps its weights in RAM until it
 // restarts (home, stage 1: 13.7 GB idle on the GT 1030 PC), so the next job of another mode restarts it without.
 function engineFiles() {
-  const cn = cnPart();
-  const name = (p) => p.found || p.file; // the file on disk, maybe under an "alt" name
-  const control = S().mode === "controlnet" && cn && cn.have && !cn.builtin ? name(cn) : "";
-  // The live preview's TAE must match the model's latents: the family names it, or none (FLUX.2 has no TAE here).
-  const tae = fam().vae.find((v) => v.tae && v.have);
-  const te = fam().teFlag === "t5xxl" ? { llm: "", t5xxl: name(tePart()), clip_l: clipPart() ? name(clipPart()) : "" }
-    : { llm: name(tePart()) };
-  return { diffusion_model: name(ditPart()), ...te, vae: name(vaePart()), control_net: control,
-    tae: tae ? name(tae) : fam().previewVae ? "vae" : "none" };
+  const cn = cnPart(), clip = clipPart();
+  return { diffusion_model: ditPart().file, ...(usesT5() ? { llm: "", t5xxl: tePart().file, clip_l: clip.file } : { llm: tePart().file }),
+    vae: vaePart().file, control_net: S().mode === "controlnet" && cn.have && !cn.builtin ? cn.file : "",
+    tae: taeOf() || "none", tae_decode: taeDecode() };
 }
-async function useFiles() {
-  const s = S(), want = engineFiles(), cur = s.engine.files || {};
+async function useFiles(want = engineFiles()) {
+  const s = S(), cur = s.engine.files || {};
   if (Object.keys(want).every((k) => (want[k] || "") === (cur[k] || ""))) return;
   s.progressText = t("loading the picked model files…");
   const r = await api("POST", "/api/engine", want);
@@ -2256,23 +2251,77 @@ async function useFiles() {
     await sleep(500);
     st = await api("GET", "/api/status");
   }
-  s.engine = { status: st.status, error: st.error || "", control: !!st.controlnet, files: st.files || {} };
+  s.engine = { status: st.status, error: st.error || "", control: !!st.controlnet, files: st.files || {}, server: true };
   if (st.status !== "ready") throw new Error(st.error || st.status);
 }
 
-// The LoRAs a job runs with: the picked ones plus the turbo LoRA of the speed (once).
-function jobLoras() {
-  const list = S().loras.filter((l) => l.on).map((l) => ({ path: l.name, multiplier: Number(l.weight) }));
-  const sl = speedLora();
-  if (sl && !list.some((l) => l.path === sl.file)) list.push({ path: sl.file, multiplier: sl.strength });
-  return list;
-}
+const jobLoras = () => S().loras.filter((l) => l.on).map((l) => ({ path: l.name, multiplier: Number(l.weight) }));
 let currentJob = "";
 let retryOnCPU = false;
+// A graphics card build that found no card computes on the processor without a word (Docker without
+// "--runtime nvidia", a missing driver; home, 2026-12-23).
+const cardUnused = () => onGPU() && S().engine.status === "ready" && HW().backend === "CPU";
 // The engine runs a graphics card build (CUDA or Vulkan), so the processor build is a way out when it fails.
 const onGPU = () => !!S().sdcpp && S().sdcpp.build && S().sdcpp.build !== "cpu";
 async function toCPU() {
-  const r = await api("POST", "/api/engine/cpu");
+  await restartOn(api("POST", "/api/engine/cpu"));
+}
+// Settings → Backend: the builds in the sdcpp folder; the choice is kept in config.json ("sd_server").
+const BACKEND_NAMES = { cpu: "CPU", vulkan: "Vulkan", cuda12: "CUDA 12" };
+async function setBackend(build) {
+  const s = S();
+  s.progressText = t("restarting the engine…");
+  try {
+    await restartOn(api("POST", "/api/engine/build", { build }));
+    s.progressText = "";
+  } catch (e) {
+    s.progressText = String(e.message || e);
+  }
+}
+// Settings → CPU threads: kept in config.json, sd-server restarts with it. Empty: all of them.
+async function setThreads(input) {
+  const s = S(), n = Math.min(HW().threads, Math.max(0, Math.round(Number(input.value) || 0)));
+  input.value = n || "";
+  if (n === s.threads) return;
+  try {
+    const r = await api("POST", "/api/engine/threads", { threads: n });
+    s.threads = n;
+    if (r.restarted) {
+      s.progressText = t("restarting the engine…");
+      await restartOn(Promise.resolve(r));
+      s.progressText = "";
+    }
+  } catch (e) {
+    input.value = s.threads || "";
+    s.progressText = String(e.message || e);
+  }
+}
+function setTiling(on) {
+  const s = S();
+  s.vaeTiling = on;
+  s.vaeTilingBy = Object.assign({}, s.vaeTilingBy, { [HW().key]: on });
+}
+// Settings → Folders: more models folders to search, one per line; the server checks them and keeps them in config.json.
+async function setFolders(input) {
+  const s = S();
+  s.foldersError = "";
+  try {
+    const r = await api("POST", "/api/engine/folders", { dirs: input.value.split("\n") });
+    s.extraDirs = r.dirs;
+    input.value = r.dirs.join("\n");
+    if (r.restarted) {
+      s.progressText = t("restarting the engine…");
+      await restartOn(Promise.resolve(r));
+      s.progressText = "";
+    }
+    await scanModels();
+  } catch (e) {
+    s.progressText = "";
+    s.foldersError = String(e.message || e); // the text stays in the field to be corrected
+  }
+}
+async function restartOn(request) {
+  const r = await request;
   let st = r.state;
   while (st.status === "starting" || st.status === "restarting") {
     await sleep(500);
@@ -2282,6 +2331,31 @@ async function toCPU() {
   S().sdcpp = st.sdcpp || null;
   applyHardware(st);
   if (st.status !== "ready") throw new Error(st.error || st.status);
+}
+// The error of a failed job. After a reset of the graphics driver the server restarts the engine: wait for it, and
+// switch VAE tiling on, as the whole VAE in one go is what hangs the driver on Vulkan (home, 2026-12-22).
+async function engineBack() {
+  S().progressText = t("restarting the engine…");
+  await restartOn(api("GET", "/api/status").then((state) => ({ state })));
+}
+async function jobError(job) {
+  if (job.restarted) await engineBack();
+  if (job.out_of_vram) { // CUDA on Linux, GT 1030, 1024x1024 (home, 2026-12-23)
+    const { w, h } = outputSize(), small = w * h <= 512 * 512;
+    const e = new Error(t("The graphics card has too little free memory for this picture.") +
+      (small ? "" : " " + t("Choose a smaller size, or close other programs that use the card.")));
+    e.tryAgain = !small; // at 512 there is nothing smaller: offer the processor
+    return e;
+  }
+  if (!job.restarted) return new Error(job.error || "sd-server failed");
+  if (job.crashed) return new Error(t("The engine stopped unexpectedly and has been restarted."));
+  const e = new Error(t("The graphics driver stopped responding. The engine has been restarted, so you can go on."));
+  if (HW().backend === "Vulkan" && !S().vaeTiling) {
+    setTiling(true);
+    e.message += " " + t("VAE tiling is now on, it usually prevents this. Press Generate again.");
+    e.tryAgain = true; // on the card, not on the processor
+  }
+  return e;
 }
 function cancelJob() {
   if (!currentJob) return;
@@ -2342,6 +2416,7 @@ async function generateReal() {
       blend = op.blend;
     }
     const est = estimateParts(), one = estimateSeconds();
+    let retried = -1, noPreview = false;
     for (let n = 0; n < count && !run.stop; n++) {
       run.skip = false;
       const seed = (Number(s.seed) || 0) + (s.seedMode === "fixed" ? n : 0);
@@ -2362,7 +2437,7 @@ async function generateReal() {
       const { id } = await api("POST", "/api/generate", {
         mode: editControl ? "edit" : s.mode, prompt: editControl ? EDIT_CONTROL_TEXT[editControl] + prompt : prompt,
         negative, width: w, height: h, seed, steps, cfg: Number(s.cfg) || 1,
-        sampler: s.sampler, scheduler: s.scheduler, preview: s.livePreview,
+        sampler: s.sampler, scheduler: s.scheduler, preview: s.livePreview && !noPreview, vae_tiling: s.vaeTiling,
         loras: jobLoras(), guidance: model().guidance || 0,
         ...sent,
       });
@@ -2394,15 +2469,24 @@ async function generateReal() {
       currentJob = "";
       // The step rate this job had, between the first and the last step change seen (rule 1: learn this PC).
       if (job.status === "completed" && first && last && last.step > first.step) {
-        learnStep((last.elapsed - first.elapsed) / (last.step - first.step), est); // est: the settings of this job
+        learnStep((last.elapsed - first.elapsed) / (last.step - first.step), est, job.seconds); // est: the settings of this job
       }
-      if (job.status === "failed") throw new Error(job.error || "sd-server failed");
+      // Too little card memory: a restarted engine has more of it free, so the same picture gets one more try, without
+      // the live preview, which needs memory too.
+      if (job.status === "failed" && job.out_of_vram && job.restarted && retried !== n) {
+        await engineBack();
+        retried = n;
+        noPreview = true;
+        if (!run.skip) n--;
+        continue;
+      }
+      if (job.status === "failed") throw await jobError(job);
       if (job.status !== "completed" || !job.images || !job.images.length) continue;
       await drawDataURL(canvas, job.images[0]);
       if (init.mask_image) await keepOriginal(canvas, init.init_image, init.mask_image, blend);
       nextSeed();
       const params = {
-        mode: s.mode, prompt: s.prompt, model: model().name, weights: weightName(), seed, steps, cfg: s.cfg,
+        mode: s.mode, prompt: s.prompt, model: modelName(), weights: weightName(), seed, steps, cfg: s.cfg,
         sampler: s.sampler, scheduler: s.scheduler, size: `${canvas.width}x${canvas.height}`,
         styles: stylesOn() ? [...s.styles] : [], finalPrompt: prompt, seconds: job.seconds,
         ...(fromInput ? { strength: init.strength } : {}),
@@ -2415,7 +2499,7 @@ async function generateReal() {
   } catch (e) {
     // A graphics card build that crashes (Vulkan on a card nobody here tested, e.g. AMD) must not leave the person
     // without a picture: offer the processor build, which comes with FrugalSDCPP (rule 1: any hardware).
-    if (onGPU() && confirm(`${t("Generation failed")}: ${e.message}\n\n${t("The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.")}`)) {
+    if (!e.tryAgain && onGPU() && confirm(`${t("Generation failed")}: ${e.message}\n\n${t("The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.")}`)) {
       retryOnCPU = true;
     } else {
       // "cannot load component from '<path>'": name the file and say what to do, not the parser's line and column.
@@ -2426,7 +2510,7 @@ async function generateReal() {
   } finally {
     currentJob = "";
     s.running = false;
-    if (gallery.length && (run.stop || run.skip)) showFromGallery(active);
+    if (gallery[active] && (run.stop || run.skip)) showFromGallery(active);
   }
   if (retryOnCPU) {
     retryOnCPU = false;
@@ -2460,6 +2544,7 @@ async function savePicture(canvas, params, negative) {
     const r = await api("POST", "/api/save", {
       image: canvas.toDataURL("image/png"), parameters: parametersText(params, negative), mode: params.mode, seed: params.seed,
     });
+    if (r.path) S().picTotal++;
     return r.path || "";
   } catch (e) {
     console.warn("not saved:", e);
@@ -2467,12 +2552,20 @@ async function savePicture(canvas, params, negative) {
   }
 }
 
-function addToGallery(canvas, params) {
+// The picture becomes the input of IMG2IMG or of the open mode.
+function asInput(canvas) {
+  setInput(canvas.toDataURL("image/png"));
+  if (S().mode === "create" || S().mode === "quant") S().mode = "img2img";
+  S().sub[S().mode] = MODE_TAB[S().mode] || "Setup";
+}
+
+// url: the picture was saved earlier and comes from the output folder (restoreGallery).
+function addToGallery(canvas, params, url = "") {
   const copy = document.createElement("canvas");
   copy.width = canvas.width;
   copy.height = canvas.height;
   copy.getContext("2d").drawImage(canvas, 0, 0);
-  gallery.push({ canvas: copy, params });
+  gallery.push({ canvas: copy, params, url });
   const idx = gallery.length - 1;
 
   const el = document.createElement("div");
@@ -2483,11 +2576,7 @@ function addToGallery(canvas, params) {
   actions.className = "thumb-actions";
   const toInput = document.createElement("button");
   toInput.textContent = t("To input");
-  toInput.onclick = () => {
-    setInput(copy.toDataURL("image/png"));
-    if (S().mode === "create") S().mode = "img2img";
-    S().sub[S().mode] = MODE_TAB[S().mode] || "Setup";
-  };
+  toInput.onclick = () => asInput(copy);
   const reuse = document.createElement("button");
   reuse.textContent = t("Reuse");
   reuse.onclick = () => Object.assign(S(), { prompt: params.prompt, seedMode: "fixed", seed: params.seed });
@@ -2495,6 +2584,7 @@ function addToGallery(canvas, params) {
   el.appendChild(actions);
   copy.onclick = () => showFromGallery(idx);
   $("gallery").prepend(el);
+  if (url) return; // the stage stays empty until the person picks one
   setActive(idx);
   S().hasResult = true;
 }
@@ -2506,24 +2596,292 @@ function showFromGallery(idx) {
   c.getContext("2d").drawImage(src, 0, 0);
   c.hidden = false;
   setActive(idx);
+  S().hasResult = true;
 }
+
+// ---- Pictures of the output folder (GET /api/pictures). A page opened again, or from another PC, starts with the last
+// ones in the strip, and "Gallery" shows the rest (user, 2026-12-24: people who use the program over the network
+// cannot open the folder). There are no accounts, so everybody sees all of them; nothing can be deleted here.
+const STRIP = 12, PICS_PAGE = 60;
+const picURL = (p, what) => `/api/pictures/${what}?name=${encodeURIComponent(p.file)}&t=${Date.parse(p.time)}`;
+async function savedCanvas(p) {
+  const img = new Image(), c = document.createElement("canvas");
+  img.src = picURL(p, "file");
+  await img.decode();
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  c.getContext("2d").drawImage(img, 0, 0);
+  return c;
+}
+async function restoreGallery() {
+  if (S().dockOnly) return;
+  try {
+    const { pictures, total } = await api("GET", `/api/pictures?limit=${STRIP}`);
+    S().picTotal = total;
+    const got = await Promise.all(pictures.map((p) => savedCanvas(p).then((c) => [c, p]).catch(() => null)));
+    if (gallery.length) return; // a new picture was faster: the order would be wrong
+    for (const [c, p] of got.filter(Boolean).reverse()) addToGallery(c, readParameters(p.parameters), picURL(p, "file"));
+  } catch (e) {
+    console.warn("no saved pictures:", e);
+  }
+}
+// The opposite of parametersText.
+function readParameters(text) {
+  const lines = (text || "").trim().split("\n"), at = lines.findLastIndex((l) => /^Steps: \d/.test(l));
+  if (at < 0) return { prompt: lines.join("\n") };
+  const head = lines.slice(0, at), n = head.findIndex((l) => l.startsWith("Negative prompt: "));
+  const get = (k) => (new RegExp(`(?:^|, )${k}: ([^,]*)`).exec(lines[at]) || [])[1];
+  const num = (k) => (get(k) === undefined ? undefined : Number(get(k)));
+  const p = { mode: get("Mode"), prompt: head.slice(0, n < 0 ? at : n).join("\n"),
+    negative: n < 0 ? undefined : head.slice(n).join("\n").slice("Negative prompt: ".length), model: get("Model"),
+    seed: num("Seed"), steps: num("Steps"), cfg: num("CFG scale"), sampler: get("Sampler"), scheduler: get("Schedule type"),
+    size: get("Size"), strength: num("Denoising strength"), loras: get("Lora") };
+  for (const k in p) if (p[k] === undefined) delete p[k];
+  return p;
+}
+// Everything but the model files and LoRAs: those stay as the person picked them.
+function useSettings(p) {
+  const s = S(), [w, h] = (p.size || "").split("x").map(Number);
+  if (p.mode && p.mode !== "quant" && MODES.some((m) => m.id === p.mode)) s.mode = p.mode;
+  Object.assign(s, { prompt: p.prompt || "", negative: p.negative || "", styles: [] }); // the saved prompt has the styles in it
+  if (Number.isFinite(p.seed)) Object.assign(s, { seed: p.seed, seedMode: "fixed" });
+  if (p.steps >= 1) s.steps = p.steps;
+  if (p.cfg >= 0) s.cfg = p.cfg;
+  if (MOCK.samplers.includes(p.sampler)) s.sampler = p.sampler;
+  if (MOCK.schedulers.includes(p.scheduler)) s.scheduler = p.scheduler;
+  if (p.strength > 0 && s.mode === "img2img") s.img2img.strength = p.strength;
+  if (p.strength > 0 && s.mode === "inpaint") s.inpaint.denoise = p.strength;
+  if (!usesRatio() || !(w > 0 && h > 0)) return;
+  for (const ratio of RATIOS) for (const side of sides()) for (const portrait of [false, true]) {
+    const z = presetSize(ratio, side, portrait);
+    if (z.w === w && z.h === h) return void Object.assign(s, { ratio, side, portrait, custom: null });
+  }
+  s.custom = { w, h };
+}
+
+let shown = null; // the picture open in the window: { canvas, params, url }
+// The window goes year, month, day, picture (user, 2026-12-24): 12 months in 3 columns, 31 days in 7, years as buttons.
+async function openPictures() {
+  S().pics = { days: [], year: "", month: "", day: "", list: [], total: 0, cur: -1, busy: false, error: "" };
+  try {
+    const days = await api("GET", "/api/pictures/days"), v = S().pics;
+    S().picTotal = days.reduce((n, d) => n + d.count, 0);
+    if (!v) return; // closed meanwhile
+    v.days = days;
+    v.year = pictureYears().filter((y) => y !== OTHER).pop() || (days.length ? OTHER : String(new Date().getFullYear()));
+  } catch (e) {
+    if (S().pics) S().pics.error = String(e.message || e);
+  }
+}
+const openYear = (year) => Object.assign(S().pics, { year, month: "", day: "", list: [], cur: -1 });
+async function openDay(day) {
+  Object.assign(S().pics, { day, list: [], total: 0, cur: -1 });
+  $("pictures").scrollTop = 0;
+  await morePictures();
+}
+// One step up; from the year it closes the window.
+function picturesUp() {
+  const v = S().pics;
+  if (!v) return;
+  if (v.cur >= 0) v.cur = -1;
+  else if (v.day) v.day = "";
+  else if (v.month) v.month = "";
+  else closePictures();
+}
+async function morePictures() {
+  const v = S().pics;
+  if (!v || !v.day || v.busy) return;
+  const day = v.day;
+  v.busy = true;
+  try {
+    const { pictures, total } = await api("GET", `/api/pictures?day=${encodeURIComponent(day)}&offset=${v.list.length}&limit=${PICS_PAGE}`);
+    if (v.day !== day) return; // the person went on meanwhile
+    const have = new Set(v.list.map((p) => p.file)); // pictures made meanwhile move the others down
+    v.list.push(...pictures.filter((p) => !have.has(p.file)));
+    v.total = total;
+  } catch (e) {
+    v.error = String(e.message || e);
+  } finally {
+    v.busy = false;
+    if (S().pics === v && v.day && v.day !== day) morePictures();
+  }
+}
+// Folders are days by their names; one somebody made by hand keeps its name and stands under "Other", after the years.
+const OTHER = "other";
+const dayDate = (day) => (/^\d{4}-\d\d-\d\d$/.test(day) ? new Date(`${day}T12:00:00`) : null);
+function dayText(day) {
+  const d = dayDate(day);
+  if (!d) return day === "." ? t("Other") : day;
+  return d.toLocaleDateString(S().lang, { day: "numeric", month: "long", year: "numeric" });
+}
+const picDays = () => (S().pics || { days: [] }).days;
+function pictureYears() {
+  const years = [...new Set(picDays().map((d) => (dayDate(d.day) ? d.day.slice(0, 4) : OTHER)))];
+  return years.sort((a, b) => (a === OTHER) - (b === OTHER) || a.localeCompare(b));
+}
+const monthText = (key) => new Date(`${key}-15T12:00:00`).toLocaleDateString(S().lang, { month: "long" });
+const picTile = (key, name, days, open) =>
+  ({ key, name, count: days.reduce((n, d) => n + d.count, 0), cover: days[0] ? picURL({ file: days[0].cover, time: days[0].time }, "thumb") : "", open });
+// The squares of the open year (12), of the open month (28 to 31), or the folders that are no days.
+function pictureTiles() {
+  const v = S().pics;
+  if (!v || !v.year) return [];
+  if (v.year === OTHER) return v.days.filter((d) => !dayDate(d.day)).map((d) => picTile(d.day, dayText(d.day), [d], () => openDay(d.day)));
+  const two = (n) => String(n + 1).padStart(2, "0");
+  if (!v.month) return Array.from({ length: 12 }, (_, i) => {
+    const key = `${v.year}-${two(i)}`;
+    return picTile(key, monthText(key), v.days.filter((d) => dayDate(d.day) && d.day.startsWith(key)), () => { v.month = key; });
+  });
+  const [y, m] = v.month.split("-").map(Number);
+  return Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => {
+    const key = `${v.month}-${two(i)}`;
+    return picTile(key, String(i + 1), v.days.filter((d) => d.day === key), () => openDay(key));
+  });
+}
+// The button that goes one level up says where to.
+function picturesBack() {
+  const v = S().pics;
+  if (!v || !(v.day || v.month)) return "";
+  if (v.cur >= 0) return dayText(v.day);
+  if (v.day) return v.month ? monthText(v.month) : t("Other");
+  return t("Gallery");
+}
+function picturesTitle() {
+  const v = S().pics;
+  if (v && v.cur >= 0) return "";
+  return v && v.day ? dayText(v.day) : v && v.month ? monthText(v.month) : t("Gallery");
+}
+const shownPicture = () => { const v = S().pics; return (v && v.list[v.cur]) || null; };
+const shownParams = () => readParameters((shownPicture() || {}).parameters);
+const shownSettings = () => { const p = shownParams(); return Object.keys(p).filter((k) => !["prompt", "negative"].includes(k)).map((k) => `${k}: ${p[k]}`).join(" · "); };
+async function showPicture(i) {
+  const v = S().pics, p = v && v.list[i];
+  if (!p) return;
+  v.cur = i;
+  shown = null;
+  const big = $("allBig");
+  big.width = p.width || 1;
+  big.height = p.height || 1;
+  try {
+    const c = await savedCanvas(p);
+    if (S().pics !== v || v.cur !== i) return; // the person went on meanwhile
+    big.width = c.width;
+    big.height = c.height;
+    big.getContext("2d").drawImage(c, 0, 0);
+    shown = { canvas: c, params: Object.assign(readParameters(p.parameters), { file: p.file }), url: picURL(p, "file") };
+  } catch (e) {
+    v.error = String(e.message || e);
+  }
+}
+function closePictures() {
+  shown = null;
+  S().pics = null;
+}
+function picturesKey(e) {
+  const v = S().pics, by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!v || v.cur < 0 || !by) return;
+  e.preventDefault();
+  if (v.list[v.cur + by]) showPicture(v.cur + by);
+}
+const picAt = (i) => (i === "shown" ? shown : gallery[i]);
 
 function setActive(idx) {
   active = idx;
   [...$("gallery").children].reverse().forEach((el, i) => el.classList.toggle("active", i === idx));
 }
 
+// ---- The picture over the whole page. It shows the gallery's picture number "viewed".
+let viewed = -1;
+function openViewer(idx = active) {
+  if (S().running || !gallery[idx]) return; // while a picture is made, the stage shows its preview
+  drawViewer(idx);
+  if (!$("viewer").open) $("viewer").showModal();
+}
+function drawViewer(idx = viewed) {
+  const src = gallery[idx].canvas, c = $("viewBig");
+  if (idx !== viewed || c.width !== src.width) {
+    viewed = idx;
+    c.width = src.width;
+    c.height = src.height;
+    c.getContext("2d").drawImage(src, 0, 0);
+  }
+  const k = Math.min(innerWidth / src.width, innerHeight / src.height);
+  c.style.width = `${Math.floor(src.width * k)}px`;
+  c.style.height = `${Math.floor(src.height * k)}px`;
+  // The newest picture is first in the gallery, so "previous" (left) is a higher number.
+  document.querySelector(".view-prev").hidden = idx + 1 >= gallery.length;
+  document.querySelector(".view-next").hidden = idx <= 0;
+}
+function viewerMove(by) {
+  if (!gallery[viewed + by]) return;
+  drawViewer(viewed + by);
+  if (!S().running) showFromGallery(viewed);
+}
+function viewerKey(e) {
+  const by = { ArrowLeft: 1, ArrowRight: -1 }[e.key];
+  if (!by) return;
+  e.preventDefault();
+  viewerMove(by);
+}
+addEventListener("resize", () => { if ($("viewer").open) drawViewer(); });
+
+// ---- The right button: our menu on a finished picture, the browser's one only in text fields (Paste), none elsewhere
+// (user, 2026-12-23: no "Inspect" there).
+let menuPicture = -1;
+// Browsers let a page copy pictures only on localhost or https. Opened from another PC over http, a finished picture
+// gets the browser's own menu, whose "Copy image" works there (user, 2026-12-24).
+const canCopy = () => !!(navigator.clipboard && window.ClipboardItem);
+function pictureAt(el) {
+  if (el.id === "viewBig") return viewed;
+  if (el.id === "allBig") return "shown";
+  if (el.id === "result") return S().running ? -1 : active;
+  return el.closest(".thumb") ? gallery.findIndex((g) => g.canvas === el.closest(".thumb").querySelector("canvas")) : -1;
+}
+const hidePicMenu = () => $("picMenu").matches(":popover-open") && $("picMenu").hidePopover();
+document.addEventListener("contextmenu", (e) => {
+  if (e.target.closest("input, textarea")) return;
+  hidePicMenu();
+  menuPicture = pictureAt(e.target);
+  if (picAt(menuPicture) && !canCopy()) return;
+  e.preventDefault();
+  if (!picAt(menuPicture)) return;
+  const m = $("picMenu");
+  $("picMenuOpen").hidden = menuPicture === "shown" || $("viewer").open || S().running;
+  m.showPopover();
+  m.style.left = `${Math.max(0, Math.min(e.clientX, innerWidth - m.offsetWidth - 4))}px`;
+  m.style.top = `${Math.max(0, Math.min(e.clientY, innerHeight - m.offsetHeight - 4))}px`;
+});
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#picMenu")) hidePicMenu(); }, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !$("picMenu").matches(":popover-open")) return;
+  e.preventDefault(); // Escape closes the menu first, then the large picture
+  hidePicMenu();
+}, true);
+addEventListener("blur", () => hidePicMenu());
+function picMenuDo(action) {
+  hidePicMenu();
+  Promise.resolve(action(menuPicture)).catch((e) => alert(e.message));
+}
+const pictureBlob = (idx) => new Promise((done) => picAt(idx).canvas.toBlob(done, "image/png"));
+const copyPicture = (idx) => navigator.clipboard.write([new ClipboardItem({ "image/png": pictureBlob(idx) })]);
+async function savePictureAs(idx) {
+  const { params, url } = picAt(idx), a = document.createElement("a");
+  a.href = url || URL.createObjectURL(await pictureBlob(idx)); // the saved file has its parameters inside
+  a.download = params.file ? params.file.split(/[\\/]/).pop() : `${params.mode || "picture"}-${params.seed}.png`;
+  a.click();
+  if (!url) setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 // ====================================================================== quantization
 // The Go server lists the model files (GET /api/quant/files) and runs one convert or compare job at a time in the
 // background (/api/quant/*). Without it (a plain file server) the tab shows the files from MOCK and simulates.
-const quantKey = (f) => `${f.kind}/${f.name}`;
-const quantFiles = () => S().quantFiles || MOCK.sources.map((f) => ({
-  kind: f.path.split("/")[0], name: f.path.split("/")[1], size_gb: f.sizeGB, format: f.format, layers: f.layers, ours: false,
-}));
+const quantKey = (f) => (f.path ? `path:${f.path}` : `${f.kind}/${f.name}`);
+const quantRef = (f) => (f.path ? { kind: f.kind, path: f.path } : { kind: f.kind, name: f.name });
+const quantFiles = () => S().quantFiles || [];
 const quantFind = (key) => quantFiles().find((f) => quantKey(f) === key);
 // Convert lists only files it can convert: the originals (bf16, fp16, fp32, fp8, nvfp4). Converting an already
 // converted file makes no sense (user, 2026-12-12); those stay in Compare, where they are needed.
-const convertSources = () => quantFiles().filter((f) => (S().quantFiles ? f.out : !/^(int8|int4|mixed)$/.test(f.format)));
+const convertSources = () => quantFiles().filter((f) => f.out);
 const quantSource = () => quantFind(S().quant.source);
 const quantTarget = () => QUANT_TARGETS.find((q) => q.id === S().quant.target);
 const quantReady = () => !!quantSource() && !S().running;
@@ -2534,7 +2892,10 @@ const FORMAT_BYTES = { bf16: 2, fp16: 2, fp32: 4, fp8: 1, nvfp4: 0.56, int8: 1.0
 async function loadQuantFiles() {
   try {
     const list = await api("GET", "/api/quant/files");
-    S().quantFiles = list || [];
+    // Files from other folders: read again, as they may be gone (or their disk is not connected now).
+    const outside = await Promise.all((S().quant.outside || []).map((o) =>
+      api("GET", `/api/quant/file?path=${encodeURIComponent(o.path)}`).then((f) => Object.assign(f, { kind: o.kind })).catch(() => null)));
+    S().quantFiles = (list || []).concat(outside.filter(Boolean));
   } catch (e) {
     S().quantFiles = null; // no engine API: the mockup list
   }
@@ -2549,6 +2910,42 @@ async function loadQuantFiles() {
   if (!quantFind(q.a)) q.a = quantKey(pick((f) => f.ours) || files[0]);
   if (!quantFind(q.b)) q.b = quantKey(pick((f) => !f.ours && quantKey(f) !== q.a) || files[0]);
 }
+
+// ---- A source from any folder of this PC (user, 2026-12-24): a large original need not be copied into the models
+// folder; only the result is written there.
+async function browseTo(dir) {
+  try {
+    const l = await api("GET", `/api/quant/browse?dir=${encodeURIComponent(dir)}`);
+    S().browse = l;
+    S().quant.dir = l.dir;
+  } catch (e) {
+    if (S().browse) return alert(e.message); // stay where it was
+    if (dir) return browseTo(""); // the last folder is gone: start from the drives
+    alert(e.message);
+  }
+}
+function browsePick(f) {
+  const q = S().quant;
+  // A file that lies in the model folders is in the list already, but there it has another name: both work.
+  q.outside = [{ path: f.path, kind: f.kind }].concat(q.outside.filter((o) => o.path !== f.path)).slice(0, 8);
+  S().quantFiles = quantFiles().filter((x) => x.path !== f.path).concat(f);
+  q.source = quantKey(f);
+  q.output = "";
+  S().browse = null;
+}
+function outsideKind(f, kind) {
+  f.kind = kind;
+  S().quant.outside = S().quant.outside.map((o) => (o.path === f.path ? { path: o.path, kind } : o));
+}
+// Takes the file off the list; the file itself stays.
+function outsideForget(f) {
+  const q = S().quant;
+  q.outside = q.outside.filter((o) => o.path !== f.path);
+  S().quantFiles = quantFiles().filter((x) => x.path !== f.path);
+  loadQuantFiles();
+}
+// The folder below models/ the result goes to, as the server decides it (quant.OutputDir).
+const quantSub = (f) => (f.path ? "" : f.name.slice(0, -baseName(f.name).length));
 
 function quantOutGB(q) {
   const src = quantSource();
@@ -2565,7 +2962,7 @@ function quantSizeText(q) {
 function quantDefaultOutput() {
   const src = quantSource();
   if (!src) return "";
-  const base = src.name.replace(/\.safetensors$/i, "").replace(/_(bf16|fp16|fp32|fp8|fp8_mixed|fp8_scaled|fp4_mixed|nvfp4)$/i, "");
+  const base = baseName(src.name).replace(/\.safetensors$/i, "").replace(/_(bf16|fp16|fp32|fp8|fp8_mixed|fp8_scaled|fp4_mixed|nvfp4)$/i, "");
   return `${base}_sdengine_${S().quant.target}.safetensors`;
 }
 
@@ -2575,7 +2972,7 @@ function quantSummary() {
   const q = quantTarget(), out = S().quant.output || quantDefaultOutput();
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   return `<div><b>${esc(src.name)}</b> (${esc(src.format)}, ${src.size_gb} GB) → <b>${q.id}</b>, ${quantSizeText(q)}</div>` +
-    `<div class="dim">${esc(src.kind)}/${esc(out)}</div>`;
+    `<div class="dim">models/${esc(src.kind)}/${esc(quantSub(src))}${esc(out)}</div>`;
 }
 
 function jobLog(line) {
@@ -2603,14 +3000,20 @@ function fmtLeft(sec) {
 async function runConvert() {
   const s = S(), src = quantSource(), q = quantTarget();
   if (!src) return;
-  if (!S().quantFiles) return runConvertMock();
+  if (!S().quantFiles) return;
+  // A full disk would stop the converter near the end: say it before the start.
+  try { s.live = (await api("GET", "/api/status")).live || null; } catch { /* the converter reports its own errors */ }
+  const needGB = quantOutGB(q) + 0.5, freeGB = (s.live || {}).free_disk_gb;
+  if (freeGB && freeGB < needGB) {
+    return alert(`${t("Not enough disk space for the new file")}: ${needGB.toFixed(1)} GB, ${t("free")}: ${freeGB.toFixed(1)} GB`);
+  }
   s.running = true;
   s.progress = 0;
   s.progressText = "";
   s.job.log = [];
   try {
     await api("POST", "/api/quant/convert", {
-      source: { kind: src.kind, name: src.name }, output: s.quant.output || quantDefaultOutput(), mode: q.id,
+      source: quantRef(src), output: s.quant.output || quantDefaultOutput(), mode: q.id,
       group: s.quant.group, exclude: s.quant.exclude, compare_after: s.quant.compareAfter,
     });
     const j = await followQuantJob();
@@ -2620,12 +3023,12 @@ async function runConvert() {
       // The new file shows up in the model pickers and is picked (also before the engine runs: beta test, 2026-12-19).
       if (S().engine.server) {
         await scanModels();
-        const m = model(), w = weightList(m).find((k) => fileName(m.dit[k]) === j.output);
-        if (w) S().weights = w;
-        const f = m.family, has = (list) => (list || []).some((x) => fileName(x) === j.output);
-        if (src.kind === "text_encoders" && has(fam().te)) S().te = Object.assign({}, S().te, { [f]: j.output });
-        else if (src.kind === "text_encoders" && has(fam().clip)) S().clip = Object.assign({}, S().clip, { [f]: j.output });
-        else if (src.kind === "vae" && has(fam().vae)) S().vae = Object.assign({}, S().vae, { [f]: j.output });
+        // It takes the source's place where that was picked.
+        const made = j.output;
+        for (const p of [PICK.dit, PICK.te, PICK.clip].filter((x) => x.folder === src.kind)) {
+          const it = pickItems(p.folder).find((x) => x.file === made);
+          if (it && (p.cur() || NO_PART).file === src.name) p.set(it);
+        }
       }
     } else if (j && j.state === "failed") {
       alert(`${t("Conversion failed")}: ${j.error}`);
@@ -2640,13 +3043,13 @@ async function runConvert() {
 async function runCompare() {
   const s = S(), a = quantFind(s.quant.a), b = quantFind(s.quant.b);
   if (!a || !b) return;
-  if (!S().quantFiles) return runCompareMock();
+  if (!S().quantFiles) return;
   s.quant.report = null;
   s.running = true;
   s.progress = 0;
   s.job.log = [];
   try {
-    await api("POST", "/api/quant/compare", { a: { kind: a.kind, name: a.name }, b: { kind: b.kind, name: b.name } });
+    await api("POST", "/api/quant/compare", { a: quantRef(a), b: quantRef(b) });
     const j = await followQuantJob();
     if (j && j.state === "done") s.quant.report = j.report;
     else if (j && j.state === "failed") alert(`${t("Comparison failed")}: ${j.error}`);
@@ -2673,53 +3076,3 @@ async function resumeQuantJob() {
   } catch (e) { /* no engine API */ }
 }
 
-// The simulated runs, for the mockup without the Go server.
-async function runConvertMock() {
-  const s = S(), src = quantSource(), q = quantTarget();
-  const sizeGB = src.size_gb;
-  if (!src) return;
-  Object.assign(run, { skip: false, stop: false });
-  s.running = true;
-  s.progress = 0;
-  s.job.log = [];
-  const out = s.quant.output || quantDefaultOutput();
-  jobLog(`${t("Converting")} ${src.name} → ${out}`);
-  jobLog(`mode ${q.id}, group ${s.quant.group}`);
-  const n = src.layers || 240;
-  let kept = 0, i8 = 0, i4 = 0;
-  for (let i = 1; i <= n && !run.stop; i++) {
-    const ffn = i % 3 === 0;
-    if (i % 17 === 0) kept++;
-    else if (q.id === "int4" || (q.id === "mixed" && ffn)) i4++;
-    else i8++;
-    s.progress = (i / n) * 100;
-    s.progressText = `${t("Layer")} ${i}/${n}`;
-    if (i % 24 === 0 || i === n) jobLog(`  ${t("layer")} ${i}/${n}`);
-    await sleep(12);
-  }
-  if (run.stop) {
-    jobLog(t("Stopped; the unfinished file was removed."));
-  } else {
-    jobLog(`${t("done")}: ${i8} int8, ${i4} int4, ${kept} ${t("kept in float")}; ${sizeGB} GB → ${(sizeGB * q.ratio).toFixed(2)} GB`);
-    if (s.quant.compareAfter) {
-      jobLog(`${t("Check against the source")}: ${t("mean cosine")} 0.99991, ${t("worst layer")} 0.99902 (${t("mock numbers")})`);
-    }
-  }
-  s.running = false;
-}
-
-async function runCompareMock() {
-  const s = S();
-  s.quant.report = null;
-  s.running = true;
-  await sleep(600);
-  s.running = false;
-  const same = s.quant.a.includes("z_image_turbo_sdengine_int8") && s.quant.b.includes("int8_convrot");
-  s.quant.report = [
-    ["Layers compared", "240"],
-    ["Mean relative error", same ? "0.00000" : "0.01180"],
-    ["Mean cosine", same ? "1.000000" : "0.999912"],
-    ["Identical int8 codes", same ? "100.00 %" : "—"],
-    ["Note", same ? t("Measured: our int8 file equals Comfy-Org int8.") : t("mock numbers")],
-  ];
-}

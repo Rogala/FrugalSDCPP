@@ -5,28 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FrugalSDCPP · Help</title>
 <script>
-  try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("sdengine.ui.v1")).theme || "dark"; } catch (e) {}
+  try { const u = JSON.parse(localStorage.getItem("sdengine.ui.v1")); document.documentElement.dataset.theme = u.theme || "dark"; document.documentElement.style.setProperty("--bigger", `${u.bigger || 0}px`); } catch (e) {}
 </script>
 <link rel="stylesheet" href="app.css">
 <style>
   body { overflow: auto; display: block; }
   .page { max-width: 820px; margin: 0 auto; padding: 18px 22px 60px; }
-  h1 { font-size: 22px; margin: 4px 0 6px; }
-  h2 { font-size: 17px; margin: 26px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  h1 { font-size: calc(22px + var(--bigger, 0px)); margin: 4px 0 6px; }
+  h2 { font-size: calc(17px + var(--bigger, 0px)); margin: 26px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
   p, li { color: var(--text); }
   .muted { color: var(--muted); }
   nav a, a { color: var(--accent); }
-  nav { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: calc(13px + var(--bigger, 0px)); }
+  table { border-collapse: collapse; width: 100%; font-size: calc(13px + var(--bigger, 0px)); }
   td, th { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
   th { background: var(--panel-2); }
-  kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--panel-2); font-size: 12px; }
+  kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--panel-2); font-size: calc(12px + var(--bigger, 0px)); }
 </style>
 </head>
 <body>
 <div class="page">
   <h1>FrugalSDCPP help</h1>
-  <p class="muted">Work in progress. When FrugalSDCPP is started with an engine in <code>config.json</code>, all modes generate real pictures (the top bar says "engine ready"); ControlNet needs <code>engine.control_net</code> there, otherwise it stays simulated. Quantization converts real files (it works even while the engine is off, so the official weights can be converted before the first picture). In IMG2IMG, Inpaint and Outpaint the picture (and the mask) is scaled to the nearest size the model takes (sides in steps of 32). Times are estimated from measurements on this PC.</p>
+  <p class="muted">Work in progress. Pick a model, its text encoder and its VAE in the Model block; the engine starts with them on the first <b>Generate</b> (the top bar says "engine ready"). ControlNet needs its own file, picked on the ControlNet tab, or a model that can edit pictures. Quantization converts real files (it works even while the engine is off, so the official weights can be converted before the first picture). In IMG2IMG, Inpaint and Outpaint the picture (and the mask) is scaled to the nearest size the model takes (sides in steps of 32). Times are estimated from measurements on this PC.</p>
   <nav>
     <a href="#start">Quick start</a><a href="#modes">Modes</a><a href="#dock">The dock</a>
     <a href="#settings">Settings (gear)</a><a href="#speed">Speed and memory</a><a href="#keys">Keyboard</a>
@@ -40,15 +40,20 @@
   </ol>
 
   <h2 id="modes">Modes</h2>
-  <p>The <b>Model</b> block at the top of the dock is chosen once: the model and its weights (int8, mixed, int4, or the author's original in bf16, fp16 or fp8 when its file is in the folder), the text encoder,
-    the VAE, speed and sampling (steps, CFG, sampler, scheduler) and up to three LoRAs. A speed preset fills in the sampling row. Click its title to fold it into one line.
+  <p>The <b>Model</b> block at the top of the dock is chosen once: the diffusion model file, the text encoder,
+    the VAE, speed and sampling (steps, CFG, sampler, scheduler) and up to three LoRAs. A speed preset fills in the sampling row; the counter after the presets takes any number of steps (1–100). Click its title to fold it into one line.
+    Each list shows its model folder as it is, like a file manager: your sub-folders first, then the files, under their own names
+    (safetensors in fp8, fp16, bf16, int8 or int4). You pick
+    every file yourself: the model, the text encoder and the VAE its author names. FrugalSDCPP never puts a file in for you; it
+    remembers your choice for each model, for all its formats together. If the layers of the file are those of a model we measured, the steps, the CFG and the time
+    estimate start from our numbers; for any other model they are neutral. Set what the author recommends; the engine tells you if it cannot read a file.
     With the engine, a ✓ or ✗ next to each file shows whether it is in the model folders (read when the engine starts and on
     <b>Check again</b>). Other files take effect at the next <b>Generate</b>: the engine restarts with them in a second or two and
-    loads them during the first picture. The TAE picked as VAE decodes the final picture too (about 1 s instead of 16 s on a CPU, lower quality).
+    loads them during the first picture. The live preview uses rough built-in colours; <b>Settings → Preview decoder</b> takes a tiny autoencoder (TAE) from the vae folder instead,
+    which can decode the finished picture too (about 1 s instead of 16 s on a CPU, lower quality).
     The ControlNet model is loaded only for ControlNet pictures: after one, sd-server keeps it in memory, so the next picture of
     another mode restarts the engine without it (a second) and the memory is free again.
-    Any other safetensors file you put into a model folder (text encoder, VAE, ControlNet, LoRA; fp8, fp16, bf16, int8 or int4)
-    shows up in the lists after <b>Look in the folders again</b>. FrugalSDCPP never picks such a file by itself: it may not fit the model.</p>
+    New files show up when you open a list.</p>
   <p>Below it, the mode tabs choose what the engine does. Each mode has its own first tab; <b>Setup</b> (size, number of images, seed,
     negative prompt) is shared by all modes. <b>Styles</b> appear in Create, IMG2IMG and ControlNet; Inpaint and Outpaint
     have none, because the new part must match the picture that is already there. The style set is Pixaroma 260+ by Pixaroma, with
@@ -62,12 +67,12 @@
     <tr><td>Inpaint</td><td>Redraws only the painted part.</td><td>Input image and a mask painted in the dock or, for precise work, in the full-screen editor (⛶): brush size with [ and ], B brush, E eraser, Ctrl+Z undo, Esc or Done to return. The prompt describes the new part.</td></tr>
     <tr><td>Outpaint</td><td>Extends the picture beyond its borders.</td><td>Input image, sides to extend and by how much. The dashed frame shows the original.</td></tr>
     <tr><td>ControlNet</td><td>Follows the outlines of another picture.</td><td>One control image (Canny for now). <i>Strength</i> is how strictly (0.65–1.0; 0.8 already copies the outline closely), <i>Stop at</i> is until which part of the steps (not passed to the engine yet: it always follows to the end). Use our int8 ControlNet: the same picture as the full file with 3 GB less memory.
-      FLUX.2 klein and FLUX 3 klein have no ControlNet file: there the map (Canny made from any picture, or your own pose,
+      Any model that can edit pictures (FLUX.2 klein, FLUX 3 klein, Ideogram 4.6…) needs no ControlNet file: choose <b>Built in</b> in the file list, and the map (Canny made from any picture, or your own pose,
       sketch or depth map) guides an Edit of the picture, so no extra file is needed; Strength and Stop at do not apply, and
       a picture takes as long as an Edit (about 1 min 45 s at 512×512 on a CPU with FLUX.2 klein).
       Anima uses small ControlNet-LLLite files, one per control type (lineart from any picture through Canny; pose, depth
       and scribble from a ready map); Strength 1.0 is the trained one. They add little time (pose about a third more per step).</td></tr>
-    <tr><td>Quantization</td><td>Converts a model into smaller int8, mixed or int4 weights that load faster and need less memory.</td><td>A source model (bf16, fp16, fp32, fp8 or nvfp4 safetensors) and the target. <i>Compare</i> checks a converted file against a reference. The tab lists the files in the model folders; files that are already int8 or int4 are greyed out. The result is written next to the source (a <code>.part</code> file until it is complete, removed on Stop). A conversion and a picture never run at the same time.</td></tr>
+    <tr><td>Quantization</td><td>Converts a model into smaller int8, mixed or int4 weights that load faster and need less memory.</td><td>A source model (bf16, fp16, fp32, fp8 or nvfp4 safetensors) and the target. <i>Compare</i> checks a converted file against a reference. The tab lists the originals in the model folders; <b>Choose a file from another folder…</b> takes one from any place on this PC, so a large original need not be copied. The result is always saved in the models folder of this program (a <code>.part</code> file until it is complete, removed on Stop). A conversion and a picture never run at the same time.</td></tr>
   </table>
   <p><b>Missing files.</b> FrugalSDCPP does not download models. <b>Where to get…</b> shows the official page of each missing
     file and the folder to put it into (the same sub-folders as ComfyUI: diffusion_models, text_encoders, vae, controlnet).
@@ -77,6 +82,15 @@
   <h2 id="dock">The dock</h2>
   <ul>
     <li><b>Width</b>: the dock always takes a third of the window (at least 400 px).</li>
+    <li><b>Large picture</b>: click the finished picture to see it over the whole window, click again to close it;
+      ← → show the other pictures of the strip. The right button on a picture: open, copy, save a copy (opened from another
+      PC over the network, the browser's own menu appears: browsers let only a local page copy pictures by itself).</li>
+    <li><b>Gallery</b> (at the end of the strip): every picture in the <code>outputs</code> folder, also from another
+      PC or phone. It opens with the 12 months of a year; the
+      years are the buttons at the top. A click on a month shows its days, a click on a day its pictures, a click on a picture
+      shows it with its prompt and settings; <b>Use these settings</b> puts them back into the fields
+      (the model files and LoRAs stay as you picked them). There are no accounts: everyone who can open the program sees all
+      pictures. Nothing can be deleted there; delete files in the folder itself.</li>
     <li><b>Picture size</b> (Setup): pick a <b>Shape</b> (1:1 … 21:9, the last button turns it portrait) and a <b>Size</b>
       (512 … 2K: the pixel count of a square with that side). Width and height are rounded to what the model needs
       (multiples of 32 for Z-Image) and kept within its largest side; you can also type them.</li>
@@ -91,9 +105,9 @@
   <h2 id="settings">Settings (gear)</h2>
   <table>
     <tr><th>Section</th><th>What is there</th></tr>
-    <tr><td>Theme and dock</td><td>Dark, gray or light theme; where the dock lives.</td></tr>
-    <tr><td>Engine and hardware</td><td>The line at the top shows this PC: the CPU and RAM FrugalSDCPP found and the device sd-server computes on (CPU, CUDA or Vulkan GPU). Time estimates start from our measurements; after each picture FrugalSDCPP remembers the real step speed of this PC for that model and weights, so the estimate fits your PC. On hardware we have not measured, the first estimate says "rough until the first picture". CPU threads, weights (int8, mixed, int4), VAE tiling (set in <code>config.json</code>), live preview.</td></tr>
-    <tr><td>Folders</td><td>Models and LoRA folders, extra folders of ComfyUI or Fooocus, where images are saved and in which format.</td></tr>
+    <tr><td>Dock</td><td>Where the dock lives. The dark and light themes and the text size (A, +1, +2) are at the right end of the top bar.</td></tr>
+    <tr><td>Engine and hardware</td><td>The line at the top shows this PC: the CPU and RAM FrugalSDCPP found and the device sd-server computes on (CPU, CUDA or Vulkan GPU). Time estimates start from our measurements; after each picture FrugalSDCPP remembers the real step speed of this PC for that model and weights, so the estimate fits your PC. On hardware we have not measured, the first estimate says "rough until the first picture". CPU threads, weights (int8, mixed, int4), VAE tiling, live preview.</td></tr>
+    <tr><td>Folders</td><td>Extra models folders, e.g. <code>D:\ComfyUI\models</code>, one per line: FrugalSDCPP uses the files there without copying them. It looks into <code>diffusion_models</code>, <code>unet</code>, <code>text_encoders</code>, <code>clip</code>, <code>vae</code>, <code>loras</code>, <code>controlnet</code> and <code>model_patches</code>, with the folders inside them. Pictures are saved as PNG to the folder shown (<code>output_dir</code> in <code>config.json</code>).</td></tr>
     <tr><td>Language</td><td>English, Ukrainian, German, French, Spanish, Italian, Portuguese, Chinese or Japanese; the browser's language is picked first. Each language is one file in <code>web/lang/</code>: if you find a mistake, fix the file and send a pull request on GitHub (see <code>web/lang/README.md</code>).</td></tr>
   </table>
   <p>Everything is remembered in this browser.</p>
@@ -106,13 +120,13 @@
     <li>The time and the RAM peak under the model come from measurements and include loading, the text encoder and the VAE.
       The parts run one after another, so the peak is the largest of them, not their sum. With a starting picture
       (IMG2IMG, Inpaint, Outpaint, the ControlNet hint) the time also includes encoding it (about 8 s at 512×512 on a CPU).
-      The live preview costs about 1.5 s per step on a CPU and 1.2 s on a GT 1030; turn it off in Settings for faster pictures.
+      The built-in live preview costs almost nothing; one decoded by a TAE file costs about 1.5 s per step on a CPU and 1.2 s on a GT 1030.
       While a picture is being made, the time left is counted from the real speed of its steps.</li>
     <li><b>int8</b> is the best choice when it fits: on a CPU it is also the fastest. <b>mixed</b> and <b>int4</b> save about
       2 GB of RAM and are a few percent slower on a CPU; with ControlNet on 16 GB they are faster, because int8 then needs the page file.
       On a 2 GB GPU such as the GT 1030 <b>int4</b> is twice as fast as int8 (part of it stays in video memory), so it is picked there first.</li>
     <li>A LoRA adds about 0.2–0.3 GB; ControlNet int8 adds about 3.3 GB and makes each step about 1.5 times longer on a CPU.</li>
-    <li>The <b>TAE</b> VAE decodes about ten times faster (1 minute less for 1024×1024 on a CPU) with slightly softer detail.</li>
+    <li>A <b>TAE</b> file (Settings → Preview decoder) decodes about ten times faster (1 minute less for 1024×1024 on a CPU) with slightly softer detail.</li>
   </ul>
 
   <h2 id="keys">Keyboard</h2>

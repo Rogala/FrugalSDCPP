@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,17 +31,22 @@ type Config struct {
 	ClipL          string   `json:"clip_l"`          // --clip_l, FLUX.1's second text encoder
 	VAE            string   `json:"vae"`             // --vae
 	TAE            string   `json:"tae"`             // --tae, used for the live preview only
-	LoraDir        string   `json:"lora_dir"`        // --lora-model-dir
+	ModelsDir      string   `json:"models_dir"`      // the folder with diffusion_models, text_encoders, vae...; default models/ next to config.json
+	LoraDir        string   `json:"lora_dir"`        // --lora-model-dir; default loras/ in models_dir
 	ControlNet     string   `json:"control_net"`     // --control-net; sd-server loads it only for jobs with a control image
 	TAEDecode      bool     `json:"tae_decode"`      // decode the final picture with the TAE too (faster, lower quality)
 	PreviewVAE     bool     `json:"preview_vae"`     // live preview decoded by the full VAE (a model with no TAE and a cheap VAE)
-	Threads        int      `json:"threads"`         // -t; 0 lets sd.cpp choose
+	Threads        int      `json:"threads"`         // -t; 0: all logical processors
 	VAETiling      bool     `json:"vae_tiling"`      // only for GPUs with 2 GB or less: on a CPU it doubles the decode time
 	ExtraArgs      []string `json:"extra_args"`      // more sd-server flags, e.g. ["--offload-to-cpu"]
 	LogFile        string   `json:"log_file"`        // sd-server output; default logs/sd-server.log next to config.json
 	OutputDir      string   `json:"output_dir"`      // finished pictures; default outputs/ next to config.json
 	SdcppDir       string   `json:"sdcpp_dir"`       // where downloaded builds go; default sdcpp/ next to config.json
 
+	// ExtraDirs are more models folders to search, e.g. ["D:/ComfyUI/models"].
+	ExtraDirs []string `json:"extra_model_dirs"`
+
+	Dirs    Dirs   `json:"-"` // where files are looked up; fixed at the start, as the paths above change with each switch
 	Build   string `json:"-"` // "auto" or a build name when sd_server is not a path; the caller sets Server
 	Offload bool   `json:"-"` // --offload-to-cpu, set for cards with little memory
 }
@@ -57,8 +65,45 @@ func IsBuildName(s string) bool {
 type MissingFiles struct{ Files []string }
 
 func (m *MissingFiles) Error() string {
+	if len(m.Files) == 0 { // config.json names none, as ours: the person picks them
+		return "files not found: pick the model, its text encoder and its VAE in the Model panel"
+	}
 	return fmt.Sprintf("files not found: %s. Put the model files into the models folder (see models/README.md), "+
 		"or pick the files in the Model panel", strings.Join(m.Files, ", "))
+}
+
+// SaveServerChoice writes "sd_server" in config.json ("auto" or a build name) and leaves the rest of the file as
+// the person wrote it.
+func SaveServerChoice(path, build string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	re := regexp.MustCompile(`("sd_server"\s*:\s*)"[^"]*"`)
+	if !re.Match(data) {
+		return fmt.Errorf("%s has no \"sd_server\" line to change", path)
+	}
+	out := re.ReplaceAll(data, []byte(`${1}"`+build+`"`))
+	return os.WriteFile(path, out, 0o644)
+}
+
+// SaveThreads writes "threads" in config.json (0: all logical processors) and leaves the rest of the file as the
+// person wrote it.
+func SaveThreads(path string, n int) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	if re := regexp.MustCompile(`("threads"\s*:\s*)-?\d+`); re.Match(data) {
+		data = re.ReplaceAll(data, []byte("${1}"+strconv.Itoa(n)))
+	} else if re := regexp.MustCompile(`("engine"\s*:\s*\{)`); re.Match(data) {
+		data = re.ReplaceAll(data, []byte("${1}\n    \"threads\": "+strconv.Itoa(n)+","))
+	} else {
+		return fmt.Errorf("%s has no \"engine\" settings to change", path)
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 // LoadConfig reads config.json. A missing file is not an error: it returns nil and the UI stays a mockup.
@@ -70,6 +115,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Notepad's "UTF-8 with BOM" and PowerShell 5.1 -Encoding utf8 start the file with a BOM, which
+	// encoding/json refuses (home, 2026-12-20: "invalid character" left the engine off).
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	var file struct {
 		Engine *Config `json:"engine"`
 	}
@@ -93,7 +141,10 @@ func LoadConfig(path string) (*Config, error) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
-	for _, p := range []*string{&c.Server, &c.DiffusionModel, &c.LLM, &c.T5XXL, &c.ClipL, &c.VAE, &c.TAE, &c.LoraDir, &c.ControlNet, &c.LogFile, &c.OutputDir, &c.SdcppDir} {
+	for i := range c.ExtraDirs {
+		abs(&c.ExtraDirs[i])
+	}
+	for _, p := range []*string{&c.Server, &c.DiffusionModel, &c.LLM, &c.T5XXL, &c.ClipL, &c.VAE, &c.TAE, &c.ModelsDir, &c.LoraDir, &c.ControlNet, &c.LogFile, &c.OutputDir, &c.SdcppDir} {
 		abs(p)
 	}
 	if c.LogFile == "" {
@@ -105,23 +156,36 @@ func LoadConfig(path string) (*Config, error) {
 	if c.SdcppDir == "" {
 		c.SdcppDir = filepath.Join(dir, "sdcpp")
 	}
+	if c.ModelsDir == "" {
+		c.ModelsDir = filepath.Join(dir, "models")
+	}
+	if c.LoraDir == "" {
+		c.LoraDir = filepath.Join(c.ModelsDir, "loras")
+	}
 	// The folders people put files into, so they see where each kind goes; the log folder for sd-server.
-	for _, d := range []string{filepath.Dir(c.LogFile), filepath.Dir(c.DiffusionModel), filepath.Dir(c.LLM), filepath.Dir(c.VAE),
-		c.LoraDir, filepath.Dir(c.ControlNet)} {
-		if d != "" && d != "." {
-			if err := os.MkdirAll(d, 0o755); err != nil {
-				return nil, err
-			}
+	c.Dirs = ModelDirs(*c)
+	folders := []string{filepath.Dir(c.LogFile)}
+	for _, list := range c.Dirs {
+		folders = append(folders, list[0])
+	}
+	for _, d := range folders {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, err
 		}
 	}
 	// In a fixed order, so the message names the first missing file, not a random one.
 	var missing []string
+	unset := false
 	for _, f := range []struct{ name, path string }{{"sd_server", c.Server}, {"diffusion_model", c.DiffusionModel}, {"llm", c.LLM}, {"vae", c.VAE}} {
 		if f.name == "sd_server" && c.Build != "" {
 			continue // the caller picks and, if needed, downloads it
 		}
 		if f.path == "" {
-			return nil, fmt.Errorf("%s: engine.%s is not set", path, f.name)
+			if f.name == "sd_server" {
+				return nil, fmt.Errorf("%s: engine.%s is not set", path, f.name)
+			}
+			unset = true
+			continue
 		}
 		if _, err := os.Stat(f.path); err != nil {
 			rel, rerr := filepath.Rel(dir, f.path)
@@ -131,7 +195,7 @@ func LoadConfig(path string) (*Config, error) {
 			missing = append(missing, filepath.ToSlash(rel))
 		}
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 || unset {
 		return c, &MissingFiles{missing}
 	}
 	return c, nil
@@ -149,14 +213,16 @@ type State struct {
 	Device   Device `json:"device"`     // what sd-server computes on; known once it is ready
 }
 
-// Files are the model files by name inside their folders (the folders of the paths in config.json).
+// Files are the model files by name inside their folders (the folders of the paths in config.json); a file in a
+// sub-folder is "sub/name".
 type Files struct {
 	Diffusion  string `json:"diffusion_model"`
 	LLM        string `json:"llm"`
 	T5XXL      string `json:"t5xxl,omitempty"`  // FLUX.1: T5-XXL in place of llm
 	ClipL      string `json:"clip_l,omitempty"` // FLUX.1: CLIP-L next to T5-XXL
-	VAE        string `json:"vae"`              // the TAE file here means: decode the final picture with TAE
-	ControlNet string `json:"control_net"`      // "" = none
+	VAE        string `json:"vae"`
+	TAEDecode  bool   `json:"tae_decode"`  // decode the final picture with TAE too
+	ControlNet string `json:"control_net"` // "" = none
 	// TAE for the live preview: a file in the VAE folder, "none" for a model whose latents it cannot read
 	// (taef1 is for FLUX.1 latents; FLUX.2 has others), "vae" for a preview decoded by the full VAE (Mage-Flow:
 	// no TAE exists, its VAE decodes 512x512 in 1.6 s on a CPU), "" = the one in config.json.
@@ -169,7 +235,6 @@ type Engine struct {
 	base string // http://127.0.0.1:PORT
 
 	port     int
-	dirs     folders
 	baseTAE  string     // config.json's TAE, used when a Switch does not name one
 	switchMu sync.Mutex // one Switch at a time
 
@@ -179,26 +244,8 @@ type Engine struct {
 	logAt    int64         // where this sd-server's output starts in the log file
 	done     chan struct{} // closed when cmd has exited
 	stopping bool
-}
-
-// folders holds where each kind of model file is looked up.
-type folders struct{ diffusion, llm, vae, controlnet, loras string }
-
-func foldersOf(cfg Config) folders {
-	f := folders{diffusion: filepath.Dir(cfg.DiffusionModel), llm: filepath.Dir(cfg.LLM), vae: filepath.Dir(cfg.VAE),
-		controlnet: filepath.Join(filepath.Dir(filepath.Dir(cfg.DiffusionModel)), "controlnet"), loras: cfg.LoraDir}
-	if cfg.ControlNet != "" {
-		f.controlnet = filepath.Dir(cfg.ControlNet)
-	}
-	return f
-}
-
-// ModelDirs maps each folder kind (diffusion_models, text_encoders, vae, controlnet, loras) to its folder.
-func ModelDirs(cfg Config) map[string]string { return foldersOf(cfg).byKind() }
-
-func (f folders) byKind() map[string]string {
-	return map[string]string{"diffusion_models": f.diffusion, "text_encoders": f.llm, "vae": f.vae,
-		"controlnet": f.controlnet, "loras": f.loras}
+	crashes  int  // how many times sd-server exited on its own
+	crashOOM bool // the last time it was because the card's memory ran out
 }
 
 const maxRestarts = 3
@@ -209,7 +256,7 @@ func Start(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{cfg: cfg, base: "http://127.0.0.1:" + strconv.Itoa(port), port: port, dirs: foldersOf(cfg), baseTAE: cfg.TAE}
+	e := &Engine{cfg: cfg, base: "http://127.0.0.1:" + strconv.Itoa(port), port: port, baseTAE: cfg.TAE}
 	e.state = State{Status: "starting", Tiling: cfg.VAETiling}
 	e.setFiles()
 	if err := e.launch(port); err != nil {
@@ -231,81 +278,57 @@ func (e *Engine) State() State {
 // setFiles mirrors cfg into the state; call with e.mu held (or before the engine is shared).
 func (e *Engine) setFiles() {
 	c := e.cfg
-	f := Files{Diffusion: filepath.Base(c.DiffusionModel), LLM: filepath.Base(c.LLM), VAE: filepath.Base(c.VAE)}
-	if c.TAEDecode {
-		f.VAE = filepath.Base(c.TAE)
-	}
+	te := func(p string) string { return c.Dirs.Name("text_encoders", p) }
+	f := Files{Diffusion: c.Dirs.Name("diffusion_models", c.DiffusionModel), LLM: te(c.LLM), VAE: c.Dirs.Name("vae", c.VAE), TAEDecode: c.TAEDecode}
 	if c.T5XXL != "" {
-		f.LLM, f.T5XXL = "", filepath.Base(c.T5XXL)
+		f.LLM, f.T5XXL = "", te(c.T5XXL)
 	}
 	if c.ClipL != "" {
-		f.ClipL = filepath.Base(c.ClipL)
+		f.ClipL = te(c.ClipL)
 	}
 	if c.ControlNet != "" {
-		f.ControlNet = filepath.Base(c.ControlNet)
+		f.ControlNet = c.Dirs.Name("controlnet", c.ControlNet)
 	}
 	f.TAE, e.state.Preview = "none", "proj"
 	if c.PreviewVAE {
 		f.TAE, e.state.Preview = "vae", "vae"
 	}
 	if c.TAE != "" {
-		f.TAE, e.state.Preview = filepath.Base(c.TAE), "tae"
+		f.TAE, e.state.Preview = c.Dirs.Name("vae", c.TAE), "tae"
 	}
 	e.state.Files, e.state.Control = f, c.ControlNet != ""
 }
 
-// Models lists the .safetensors files in each model folder, by folder kind.
-func (e *Engine) Models() map[string][]string { return ListModels(e.dirs.byKind()) }
-
-// ListModels lists the .safetensors files of each folder kind; it works before the engine runs.
-func ListModels(dirs map[string]string) map[string][]string {
-	out := map[string][]string{}
-	for kind, dir := range dirs {
-		out[kind] = []string{}
-		if dir == "" {
-			continue
-		}
-		list, _ := os.ReadDir(dir)
-		for _, f := range list {
-			if !f.IsDir() && strings.EqualFold(filepath.Ext(f.Name()), ".safetensors") {
-				out[kind] = append(out[kind], f.Name())
-			}
-		}
-	}
-	return out
-}
+// Models lists the .safetensors files in the model folders, by folder kind.
+func (e *Engine) Models() map[string][]File { return e.Config().Dirs.Files() }
 
 // WithFiles returns c with the model files f (names inside c's model folders) in place of its own. baseTAE is the
 // preview TAE to use when f names none. The engine uses it to switch files and to start with the files the UI
 // picked when config.json names files that are not there (home, 2026-12-19: only int4 in the folder).
 func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
-	dirs := foldersOf(c)
-	pick := func(dir, name, what string) (string, error) {
-		if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
-			return "", fmt.Errorf("bad %s file name %q", what, name)
-		}
-		p := filepath.Join(dir, name)
-		if _, err := os.Stat(p); err != nil {
-			return "", fmt.Errorf("%s file %s is not in %s", what, name, dir)
+	pick := func(kind, name, what string) (string, error) {
+		p, err := c.Dirs.Find(kind, name)
+		if err != nil {
+			return "", fmt.Errorf("%s file: %w", what, err)
 		}
 		return p, nil
 	}
 	var err error
-	if c.DiffusionModel, err = pick(dirs.diffusion, f.Diffusion, "model"); err != nil {
+	if c.DiffusionModel, err = pick("diffusion_models", f.Diffusion, "model"); err != nil {
 		return c, err
 	}
 	// FLUX.1 (Kontext) takes T5-XXL and CLIP-L instead of one LLM encoder.
 	c.LLM, c.T5XXL, c.ClipL = "", "", ""
 	if f.T5XXL != "" {
-		if c.T5XXL, err = pick(dirs.llm, f.T5XXL, "T5-XXL"); err != nil {
+		if c.T5XXL, err = pick("text_encoders", f.T5XXL, "T5-XXL"); err != nil {
 			return c, err
 		}
 		if f.ClipL != "" {
-			if c.ClipL, err = pick(dirs.llm, f.ClipL, "CLIP-L"); err != nil {
+			if c.ClipL, err = pick("text_encoders", f.ClipL, "CLIP-L"); err != nil {
 				return c, err
 			}
 		}
-	} else if c.LLM, err = pick(dirs.llm, f.LLM, "text encoder"); err != nil {
+	} else if c.LLM, err = pick("text_encoders", f.LLM, "text encoder"); err != nil {
 		return c, err
 	}
 	c.PreviewVAE = false
@@ -317,20 +340,18 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 	case "vae":
 		c.TAE, c.PreviewVAE = "", true
 	default:
-		if c.TAE, err = pick(dirs.vae, f.TAE, "TAE"); err != nil {
+		if c.TAE, err = pick("vae", f.TAE, "TAE"); err != nil {
 			return c, err
 		}
 	}
-	// The TAE as "VAE": keep the full VAE (sd-server needs it) and decode the final picture with TAE.
-	c.TAEDecode = c.TAE != "" && f.VAE == filepath.Base(c.TAE)
-	if !c.TAEDecode {
-		if c.VAE, err = pick(dirs.vae, f.VAE, "VAE"); err != nil {
-			return c, err
-		}
+	// sd-server needs the full VAE even when TAE decodes the final picture.
+	c.TAEDecode = c.TAE != "" && f.TAEDecode
+	if c.VAE, err = pick("vae", f.VAE, "VAE"); err != nil {
+		return c, err
 	}
 	c.ControlNet = ""
 	if f.ControlNet != "" {
-		if c.ControlNet, err = pick(dirs.controlnet, f.ControlNet, "ControlNet"); err != nil {
+		if c.ControlNet, err = pick("controlnet", f.ControlNet, "ControlNet"); err != nil {
 			return c, err
 		}
 	}
@@ -363,6 +384,88 @@ func (e *Engine) Switch(f Files) (bool, error) {
 		e.mu.Unlock()
 		return false, nil
 	}
+	return true, e.relaunch(c)
+}
+
+// SetThreads restarts sd-server with another number of processor threads (0: all of them); it returns false when
+// that number is already in use.
+func (e *Engine) SetThreads(n int) (bool, error) {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		return false, errors.New("the engine is stopping")
+	}
+	c := e.cfg
+	if c.Threads == n {
+		e.mu.Unlock()
+		return false, nil
+	}
+	c.Threads = n
+	return true, e.relaunch(c)
+}
+
+// SetExtraDirs searches other extra models folders from now on. It restarts sd-server only when the LoRA folders
+// change: sd-server looks LoRAs up itself. The model files in use stay.
+func (e *Engine) SetExtraDirs(extra []string, dirs Dirs) (bool, error) {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		return false, errors.New("the engine is stopping")
+	}
+	c := e.cfg
+	same := slices.Equal(c.Dirs["loras"], dirs["loras"])
+	c.ExtraDirs, c.Dirs = extra, dirs
+	if same {
+		e.cfg = c
+		e.mu.Unlock()
+		return false, nil
+	}
+	return true, e.relaunch(c)
+}
+
+// TilingFixed reports whether the VAE must decode in parts: a small card on Vulkan. The whole VAE there takes longer than
+// Windows lets a graphics driver work without an answer, and the driver is reset (GT 1030: 2 of 3 decodes at 512x512;
+// home, 2026-12-22).
+func (s State) TilingFixed() bool { return s.Tiling && s.Device.Backend == "Vulkan" }
+
+// RecoverLost is called after a failed job. When the graphics driver was reset, sd-server keeps answering but every
+// later job fails at once (home, 2026-12-22), so it is restarted; the result tells whether it was. The same when the
+// card's memory ran out: with CUDA sd-server keeps about 570 MB of it after its first picture, and only a new
+// process has it all (home, GT 1030 on Linux, 2026-12-23).
+func (e *Engine) RecoverLost() (bool, error) {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.mu.Lock()
+	oom := e.state.Device.Backend != "CPU" && outOfVRAM(e.cfg.LogFile, e.logAt, 4<<10)
+	if e.stopping || e.cmd == nil || !(oom || deviceLost(e.cfg.LogFile, e.logAt)) {
+		e.mu.Unlock()
+		return false, nil
+	}
+	return true, e.relaunch(e.cfg)
+}
+
+// OutOfVRAM is asked after a failed job: did it fail because the graphics card's memory was too small?
+func (e *Engine) OutOfVRAM() bool {
+	e.mu.Lock()
+	path, at, gpu := e.cfg.LogFile, e.logAt, e.state.Device.Backend != "CPU"
+	e.mu.Unlock()
+	return gpu && outOfVRAM(path, at, 4<<10) && !deviceLost(path, at)
+}
+
+// Crashes tells how many times sd-server has exited on its own, and whether the last time the card's memory ran out:
+// ggml's CUDA code then ends the whole process (home, GT 1030 on Linux, 2026-12-23).
+func (e *Engine) Crashes() (n int, outOfVRAM bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.crashes, e.crashOOM
+}
+
+// relaunch replaces the running sd-server by one with the settings c. The caller holds e.mu; relaunch releases it.
+func (e *Engine) relaunch(c Config) error {
 	cmd, done := e.cmd, e.done
 	e.cmd = nil // watch() then ignores the exit
 	e.cfg = c
@@ -380,9 +483,9 @@ func (e *Engine) Switch(f Files) (bool, error) {
 		e.mu.Lock()
 		e.state.Status, e.state.Error = "failed", err.Error()
 		e.mu.Unlock()
-		return true, err
+		return err
 	}
-	return true, nil
+	return nil
 }
 
 // Config returns a copy of the settings sd-server runs with (its files included).
@@ -425,14 +528,25 @@ func (e *Engine) args(port int) []string {
 	if c.LoraDir != "" {
 		// "auto" merges a LoRA into int8 weights: Anima Aesthetic + turbo LoRA kept 5.9 GB in sd-server (sd-cli peak
 		// 4.49 GB) against 2.41 GB in forward mode at almost the same speed (6.32 vs 6.16 s/step; office, 2026-12-12).
-		a = append(a, "--lora-model-dir", c.LoraDir, "--lora-apply-mode", "forward")
+		if l := c.Dirs["loras"]; len(l) > 1 {
+			for _, d := range l { // our own first: its LoRAs keep their plain names (sdclient.LoRAPath)
+				a = append(a, "--model-dir", filepath.Dir(d))
+			}
+		} else {
+			a = append(a, "--lora-model-dir", c.LoraDir)
+		}
+		a = append(a, "--lora-apply-mode", "forward")
 	}
 	if c.ControlNet != "" {
 		a = append(a, "--control-net", c.ControlNet)
 	}
-	if c.Threads > 0 {
-		a = append(a, "-t", strconv.Itoa(c.Threads))
+	// Without -t sd.cpp takes the physical cores only: on an i3-12100 that is 18 s/step against 12.6 with all 8
+	// threads (Z-Image int8; office, 2026-12-22, and home's notes: 38.7 against 27.9).
+	threads := c.Threads
+	if threads <= 0 {
+		threads = runtime.NumCPU()
 	}
+	a = append(a, "-t", strconv.Itoa(threads))
 	if c.Offload && !slices.Contains(c.ExtraArgs, "--offload-to-cpu") {
 		a = append(a, "--offload-to-cpu")
 	}
@@ -509,15 +623,21 @@ func (e *Engine) watch(cmd *exec.Cmd, log *os.File, port int, done chan struct{}
 	if e.stopping || e.cmd != cmd {
 		return
 	}
+	e.crashes++
+	e.crashOOM = e.state.Device.Backend != "CPU" && outOfVRAM(e.cfg.LogFile, e.logAt, 64<<10)
 	msg := "sd-server exited"
 	if err != nil {
 		msg += ": " + err.Error()
 	}
-	if e.state.Restarts >= maxRestarts {
+	// A picture too large for the card is not a broken engine: it does not count, or the fourth one would end it.
+	counts := !(e.crashOOM && e.state.Status == "ready")
+	if counts && e.state.Restarts >= maxRestarts {
 		e.state.Status, e.state.Error = "failed", msg+"; see "+e.cfg.LogFile
 		return
 	}
-	e.state.Restarts++
+	if counts {
+		e.state.Restarts++
+	}
 	e.state.Status, e.state.Error = "restarting", msg
 	go func() {
 		time.Sleep(2 * time.Second)

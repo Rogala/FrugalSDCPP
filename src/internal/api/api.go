@@ -11,6 +11,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,7 +19,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,14 +47,19 @@ type Server struct {
 	SdcppDir string
 	GPU      *hardware.GPU // the card the build is for; nil: the processor
 	Hardware *hardware.Info
+	// ConfigPath is config.json, where the Backend choice of Settings is kept; Choice is its "sd_server"
+	// ("auto" or a build name).
+	ConfigPath string
+	Choice     string
 
 	// ModelDirs are the model folders by kind, known from config.json even while the engine is off, so files can be
 	// quantized before the engine has the files it needs.
-	ModelDirs map[string]string
+	ModelDirs engine.Dirs
 	quant     quant.Runner
 
 	jobMu   sync.Mutex
 	lastJob string // the latest picture job, to tell whether one is running
+	crashes int    // the engine's crashes when that job was sent
 
 	mu     sync.RWMutex // guards Engine, Client and Reason, which change when a downloaded build starts
 	down   sdcpp.Downloader
@@ -104,13 +111,61 @@ type EngineInfo struct {
 	Published bool           `json:"published"`
 	GPU       *hardware.GPU  `json:"gpu,omitempty"`
 	Download  sdcpp.Progress `json:"download"`
+	// Choice is "sd_server" of config.json ("auto" or a build name); Available are the builds in the sdcpp folder,
+	// which Settings → Backend offers.
+	Choice    string   `json:"choice"`
+	Available []string `json:"available"`
+	// Offer is a faster build this PC can download while the engine runs on the one it has.
+	Offer *EngineOffer `json:"offer,omitempty"`
+}
+
+// EngineOffer is a build that is worth downloading but not needed (CUDA on Linux, where Vulkan comes with the program).
+type EngineOffer struct {
+	Title    string         `json:"title"`
+	Page     string         `json:"page"`
+	Size     int64          `json:"size"`
+	Download sdcpp.Progress `json:"download"`
+}
+
+// offer is the build to offer, nil when there is none or the person picked another one in Settings.
+func (s *Server) offer(hw hardware.Info) *sdcpp.Build {
+	if s.Build == nil || (s.Choice != "" && s.Choice != "auto") || !sdcpp.Installed(s.SdcppDir, *s.Build) {
+		return nil
+	}
+	return sdcpp.Better(hw, s.SdcppDir)
+}
+
+// startOffer downloads the offered build. The page then switches to it when no picture is being made (toBuild "auto");
+// an engine that waits for its files gets it here, and the next start of FrugalSDCPP picks it in any case.
+func (s *Server) startOffer(w http.ResponseWriter, b sdcpp.Build) {
+	if !s.down.Begin(b.Size()) {
+		httpError(w, http.StatusConflict, errors.New("a download is running"))
+		return
+	}
+	go func() {
+		if err := s.down.Fetch(context.Background(), s.SdcppDir, b); err != nil {
+			fmt.Fprintln(os.Stderr, "download failed:", err)
+			return
+		}
+		fmt.Printf("installed %s into %s\n", b.Name, s.SdcppDir)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.Engine == nil && s.Pending != nil {
+			s.Pending.Server, s.Build = sdcpp.Server(s.SdcppDir, b), &b
+		}
+	}()
+	writeJSON(w, map[string]string{"state": "downloading"})
 }
 
 // startDownload fetches the pending build and then starts the engine.
 func (s *Server) startDownload(w http.ResponseWriter) {
 	s.mu.RLock()
-	b, pending := s.Build, s.Pending
+	b, pending, offer := s.Build, s.Pending, s.offer(s.pc())
 	s.mu.RUnlock()
+	if offer != nil {
+		s.startOffer(w, *offer)
+		return
+	}
 	if b == nil || pending == nil {
 		httpError(w, http.StatusConflict, errors.New("nothing to download"))
 		return
@@ -168,6 +223,8 @@ type GenerateRequest struct {
 	Sampler   string  `json:"sampler"`
 	Scheduler string  `json:"scheduler"`
 	Preview   bool    `json:"preview"`
+	// VAETiling decodes the picture in parts; nil: as config.json and the graphics card say.
+	VAETiling *bool `json:"vae_tiling"`
 	// LoRAs by file name inside lora_dir; sd-server applies them (it does not read <lora:...> in the prompt).
 	LoRAs []sdclient.LoRA `json:"loras"`
 	// IMG2IMG and Inpaint: the input picture as a data: URL (already at width x height) and the strength (0..1].
@@ -196,6 +253,13 @@ type JobView struct {
 	Seconds  float64  `json:"seconds,omitempty"` // generation time without the queue
 	Error    string   `json:"error,omitempty"`
 	ElapsedS float64  `json:"elapsed,omitempty"`
+	// Restarted: the graphics driver was reset during this job, or the card's memory ran out (OutOfVRAM), and the
+	// engine is starting again.
+	Restarted bool `json:"restarted,omitempty"`
+	// OutOfVRAM: the graphics card's memory was too small for this job.
+	OutOfVRAM bool `json:"out_of_vram,omitempty"`
+	// Crashed: sd-server exited during this job; it is starting again.
+	Crashed bool `json:"crashed,omitempty"`
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -208,8 +272,45 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.quantAPI(w, r, strings.TrimPrefix(path, "quant/"))
 		return
 	}
+	if (path == "pictures" || strings.HasPrefix(path, "pictures/")) && r.Method == http.MethodGet {
+		s.pictures(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "pictures"), "/"))
+		return
+	}
 	if path == "engine/cpu" && r.Method == http.MethodPost {
-		s.toCPU(w)
+		s.toBuild(w, "cpu", false)
+		return
+	}
+	if path == "engine/build" && r.Method == http.MethodPost {
+		var req struct {
+			Build string `json:"build"` // "auto" or a build name
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.toBuild(w, req.Build, true)
+		return
+	}
+	if path == "engine/threads" && r.Method == http.MethodPost {
+		var req struct {
+			Threads int `json:"threads"` // 0: all logical processors
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.setThreads(w, req.Threads)
+		return
+	}
+	if path == "engine/folders" && r.Method == http.MethodPost {
+		var req struct {
+			Dirs []string `json:"dirs"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.setExtraDirs(w, req.Dirs)
 		return
 	}
 	if path == "engine" && r.Method == http.MethodPost && s.CurrentEngine() == nil {
@@ -247,13 +348,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type statusView struct {
 	engine.State
 	Hardware   hardware.Info `json:"hardware"`
+	Live       hardware.Live `json:"live"`
 	OutputDir  string        `json:"output_dir,omitempty"`
 	Sdcpp      *EngineInfo   `json:"sdcpp,omitempty"`
 	SdcppBuild *sdcpp.Info   `json:"sdcpp_build,omitempty"` // which sd.cpp runs: shown in the top bar and the report
 	Version    string        `json:"version"`
+	Threads    int           `json:"threads"` // of config.json; 0: all logical processors
+	ExtraDirs  []string      `json:"extra_model_dirs"`
+	// TilingFixed: VAE tiling cannot be switched off on this device.
+	TilingFixed bool `json:"vae_tiling_fixed"`
 }
 
-func (s *Server) status(w http.ResponseWriter) {
+// pc is this PC's hardware, read once.
+func (s *Server) pc() hardware.Info {
 	s.hwOnce.Do(func() {
 		if s.Hardware != nil {
 			s.hw = *s.Hardware
@@ -261,11 +368,20 @@ func (s *Server) status(w http.ResponseWriter) {
 			s.hw = hardware.Detect()
 		}
 	})
-	v := statusView{Hardware: s.hw, Version: version.Version}
+	return s.hw
+}
+
+func (s *Server) status(w http.ResponseWriter) {
+	modelDisk := ""
+	if d := s.ModelDirs["diffusion_models"]; len(d) > 0 {
+		modelDisk = d[0]
+	}
+	v := statusView{Hardware: s.pc(), Live: hardware.Now(modelDisk), Version: version.Version}
 	if s.Engine == nil {
 		v.State = engine.State{Status: "off", Error: s.Reason}
 	} else {
 		v.State = s.Engine.State()
+		v.TilingFixed = v.State.TilingFixed()
 	}
 	if s.Saver != nil {
 		v.OutputDir = s.Saver.Dir
@@ -273,7 +389,25 @@ func (s *Server) status(w http.ResponseWriter) {
 	if s.Build != nil {
 		v.Sdcpp = &EngineInfo{Build: s.Build.Name, Title: s.Build.Title, Page: s.Build.Page, Size: s.Build.Size(),
 			Installed: sdcpp.Installed(s.SdcppDir, *s.Build), Published: s.Build.Published(), GPU: s.GPU,
-			Download: s.down.Progress()}
+			Download: s.down.Progress(), Choice: s.Choice}
+		if v.Sdcpp.Choice == "" {
+			v.Sdcpp.Choice = "auto"
+		}
+		if b := s.offer(s.pc()); b != nil {
+			v.Sdcpp.Offer = &EngineOffer{Title: b.Title, Page: b.Page, Size: b.Size(), Download: v.Sdcpp.Download}
+			v.Sdcpp.Download = sdcpp.Progress{} // it is not for the engine in use
+		}
+		for _, n := range []string{"cpu", "vulkan", "cuda12"} {
+			if sdcpp.Installed(s.SdcppDir, sdcpp.Builds[n]) {
+				v.Sdcpp.Available = append(v.Sdcpp.Available, n)
+			}
+		}
+	}
+	if s.Engine != nil {
+		c := s.Engine.Config()
+		v.Threads, v.ExtraDirs = c.Threads, c.ExtraDirs
+	} else if s.Pending != nil {
+		v.Threads, v.ExtraDirs = s.Pending.Threads, s.Pending.ExtraDirs
 	}
 	v.SdcppBuild = s.buildInfo()
 	writeJSON(w, v)
@@ -311,6 +445,65 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"path": path})
 }
 
+// pictures serves the gallery, the pictures in the output folder (read only):
+//
+//	GET /api/pictures?offset=0&limit=60   the list, the newest first; &day=2026-12-24: of one day
+//	GET /api/pictures/days                the day folders with the number of pictures
+//	GET /api/pictures/file?name=...       one picture
+//	GET /api/pictures/thumb?name=...      a small JPEG of it
+func (s *Server) pictures(w http.ResponseWriter, r *http.Request, what string) {
+	if s.Saver == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("no output folder"))
+		return
+	}
+	q := r.URL.Query()
+	if what == "" {
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit < 1 || limit > 200 {
+			limit = 60
+		}
+		list, total := s.Saver.List(q.Get("day"), offset, limit)
+		if list == nil {
+			list = []output.Picture{}
+		}
+		writeJSON(w, map[string]any{"pictures": list, "total": total})
+		return
+	}
+	if what == "days" {
+		writeJSON(w, s.Saver.Days())
+		return
+	}
+	name := q.Get("name")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=86400") // the page adds the file's time to the address
+	switch what {
+	case "file":
+		f, err := s.Saver.Open(name)
+		if err != nil {
+			break
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			break
+		}
+		w.Header().Set("Content-Type", "image/png")
+		http.ServeContent(w, r, "", info.ModTime(), f)
+		return
+	case "thumb":
+		var small bytes.Buffer
+		if err := s.Saver.Thumb(&small, name, 320); err != nil {
+			break
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(small.Bytes())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpError(w, http.StatusNotFound, errors.New("no such picture"))
+}
+
 // models lists the model files found in each folder, so the UI knows what is installed.
 func (s *Server) models(w http.ResponseWriter) {
 	if s.Engine == nil {
@@ -318,42 +511,133 @@ func (s *Server) models(w http.ResponseWriter) {
 			httpError(w, http.StatusServiceUnavailable, errors.New("no engine"))
 			return
 		}
-		writeJSON(w, engine.ListModels(s.ModelDirs)) // the UI shows what is there before the engine runs
+		writeJSON(w, s.ModelDirs.Files()) // the UI shows what is there before the engine runs
 		return
 	}
 	writeJSON(w, s.Engine.Models())
 }
 
-// toCPU restarts the engine on the processor build with the same files, after the graphics card build failed
-// (rule 1: any hardware gets a picture; home, 2026-12-19: Anima's VAE crashes Vulkan on the GT 1030). The CPU
-// build comes with FrugalSDCPP, so nothing is downloaded. It lasts until FrugalSDCPP is started again.
-func (s *Server) toCPU(w http.ResponseWriter) {
+// toBuild restarts the engine on another sd-server build with the same files: the processor build after a
+// graphics card build failed, or the build picked in Settings → Backend ("auto" = the one for this PC's card).
+// save keeps the choice in config.json, so the next start uses it too.
+func (s *Server) toBuild(w http.ResponseWriter, name string, save bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Engine == nil || s.Build == nil {
 		httpError(w, http.StatusConflict, errors.New("no engine build to replace"))
 		return
 	}
-	cpu := sdcpp.Builds["cpu"]
-	if s.Build.Name == cpu.Name {
-		httpError(w, http.StatusConflict, errors.New("the engine already runs on the processor"))
+	hw := s.pc()
+	b, ok := sdcpp.Builds[name]
+	if name == "auto" {
+		b, ok = sdcpp.Choose(hw, s.SdcppDir), true
+	}
+	if !ok {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("unknown build %q", name))
 		return
 	}
-	if !sdcpp.Installed(s.SdcppDir, cpu) {
-		httpError(w, http.StatusConflict, errors.New("the processor build is not in "+s.SdcppDir))
+	if !sdcpp.Installed(s.SdcppDir, b) {
+		httpError(w, http.StatusConflict, fmt.Errorf("the %s build is not in %s", b.Name, s.SdcppDir))
+		return
+	}
+	if save && s.ConfigPath != "" {
+		if err := engine.SaveServerChoice(s.ConfigPath, name); err != nil {
+			httpError(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.Choice = name
+	}
+	if b.Name == s.Build.Name {
+		writeJSON(w, map[string]any{"restarted": false, "state": s.Engine.State()})
 		return
 	}
 	cfg := s.Engine.Config()
-	cfg.Server, cfg.Offload = sdcpp.Server(s.SdcppDir, cpu), false
+	var gpu *hardware.GPU
+	cfg.Offload, cfg.VAETiling = false, false
+	if b.Name != "cpu" {
+		gpu = hw.BestGPU()
+		cfg.Offload, cfg.VAETiling = sdcpp.Tuning(gpu)
+	}
+	cfg.Server = sdcpp.Server(s.SdcppDir, b)
 	s.Engine.Stop()
 	e, err := engine.Start(cfg)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
-	fmt.Printf("engine: the %s build failed; sd-server restarted on the processor build at %s\n", s.Build.Name, e.BaseURL())
-	s.Engine, s.Client, s.Build, s.GPU = e, sdclient.New(e.BaseURL()), &cpu, nil
+	fmt.Printf("engine: sd-server restarted on the %s build at %s\n", b.Name, e.BaseURL())
+	s.Engine, s.Client, s.Build, s.GPU = e, sdclient.New(e.BaseURL()), &b, gpu
 	writeJSON(w, map[string]any{"restarted": true, "state": e.State()})
+}
+
+// setThreads keeps the processor threads of Settings in config.json and restarts the engine with them. An engine that
+// waits for its files or its build gets them when it starts.
+func (s *Server) setThreads(w http.ResponseWriter, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Engine == nil && s.Pending == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off: "+s.Reason))
+		return
+	}
+	if n < 0 || n > runtime.NumCPU() {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("threads: 0 to %d on this PC", runtime.NumCPU()))
+		return
+	}
+	if err := engine.SaveThreads(s.ConfigPath, n); err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.Engine == nil {
+		s.Pending.Threads = n
+		writeJSON(w, map[string]any{"restarted": false, "state": engine.State{Status: "off", Error: s.Reason}})
+		return
+	}
+	restarted, err := s.Engine.SetThreads(n)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"restarted": restarted, "state": s.Engine.State()})
+}
+
+// setExtraDirs keeps the extra models folders of Settings in config.json and searches them from now on.
+func (s *Server) setExtraDirs(w http.ResponseWriter, dirs []string) {
+	dirs, err := engine.CheckExtraDirs(dirs)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ConfigPath == "" {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off: "+s.Reason))
+		return
+	}
+	if err := engine.SaveExtraDirs(s.ConfigPath, dirs); err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// The folders of config.json itself, not of the files in use: those may be in an extra folder.
+	cfg, err := engine.LoadConfig(s.ConfigPath)
+	var missing *engine.MissingFiles
+	if err != nil && !errors.As(err, &missing) {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.ModelDirs = cfg.Dirs
+	if s.Engine == nil {
+		if s.Pending != nil {
+			s.Pending.ExtraDirs, s.Pending.Dirs = cfg.ExtraDirs, cfg.Dirs
+		}
+		writeJSON(w, map[string]any{"restarted": false, "dirs": dirs, "state": engine.State{Status: "off", Error: s.Reason}})
+		return
+	}
+	restarted, err := s.Engine.SetExtraDirs(cfg.ExtraDirs, cfg.Dirs)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"restarted": restarted, "dirs": dirs, "state": s.Engine.State()})
 }
 
 // startWithFiles starts the engine that is off because config.json names files that are not in the folders,
@@ -491,11 +775,25 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		g.CFG = 1
 	}
 	st := s.Engine.State()
+	tiling := st.Tiling
+	if g.VAETiling != nil && !st.TilingFixed() {
+		tiling = *g.VAETiling
+	}
+	if len(s.Engine.Config().Dirs["loras"]) > 1 {
+		for i := range g.LoRAs {
+			p, err := s.Client.LoRAPath(g.LoRAs[i].Path)
+			if err != nil {
+				httpError(w, http.StatusBadGateway, err)
+				return
+			}
+			g.LoRAs[i].Path = p
+		}
+	}
 	req := &sdclient.ImageRequest{
 		Prompt: g.Prompt, NegativePrompt: g.Negative, Width: g.Width, Height: g.Height, Seed: g.Seed, BatchCount: 1,
 		SampleParams: sdclient.SampleParams{Scheduler: g.Scheduler, SampleMethod: g.Sampler, SampleSteps: g.Steps,
 			Guidance: sdclient.Guidance{TxtCfg: g.CFG, DistilledGuidance: g.Guidance}},
-		VAETilingParams: sdclient.Tiling{Enabled: st.Tiling},
+		VAETilingParams: sdclient.Tiling{Enabled: tiling},
 		OutputFormat:    "png",
 		LoRA:            g.LoRAs,
 		InitImage:       stripDataURL(g.InitImage),
@@ -514,13 +812,14 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, errors.New("a quantization job is running; generate when it is done"))
 		return
 	}
+	crashes, _ := s.Engine.Crashes()
 	id, err := s.Client.SubmitImage(req)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
 	s.jobMu.Lock()
-	s.lastJob = id
+	s.lastJob, s.crashes = id, crashes
 	s.jobMu.Unlock()
 	writeJSON(w, map[string]string{"id": id})
 }
@@ -537,6 +836,24 @@ func (s *Server) generating() bool {
 	return err == nil && !j.Done()
 }
 
+// crashed is asked when sd-server does not answer about a job: the view of the job if sd-server exited during it, else
+// nil. Its end may be noticed a moment after the first request fails.
+func (s *Server) crashed(id string) *JobView {
+	s.jobMu.Lock()
+	last, before := s.lastJob, s.crashes
+	s.jobMu.Unlock()
+	if id != last {
+		return nil
+	}
+	for i := 0; i < 15; i++ {
+		if n, oom := s.Engine.Crashes(); n > before {
+			return &JobView{ID: id, Status: "failed", Error: "sd-server exited", Restarted: true, OutOfVRAM: oom, Crashed: true}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
+}
+
 func (s *Server) job(w http.ResponseWriter, id string) {
 	if s.Engine == nil {
 		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off"))
@@ -544,6 +861,10 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 	}
 	j, err := s.Client.Job(id)
 	if err != nil {
+		if v := s.crashed(id); v != nil {
+			writeJSON(w, v)
+			return
+		}
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
@@ -577,6 +898,12 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 			v.Error = e.Message
 		} else {
 			v.Error = string(j.Error)
+		}
+	}
+	if j.Status == "failed" {
+		v.OutOfVRAM = s.Engine.OutOfVRAM()
+		if v.Restarted, err = s.Engine.RecoverLost(); err != nil {
+			v.Error += "; the engine did not start again: " + err.Error()
 		}
 	}
 	writeJSON(w, v)
@@ -628,33 +955,48 @@ func httpError(w http.ResponseWriter, code int, err error) {
 // quantAPI serves the Quantization tab:
 //
 //	GET  /api/quant/files    the model files the converter can read
-//	POST /api/quant/convert  {source: {kind, name}, output, mode, group, exclude, compare_after}
+//	GET  /api/quant/browse   ?dir=: the folders and model files of any folder of this PC; no dir: the drives
+//	GET  /api/quant/file     ?path=: one file outside the model folders
+//	POST /api/quant/convert  {source: {kind, name} or {kind, path}, output, mode, group, exclude, compare_after}
 //	POST /api/quant/compare  {a: {kind, name}, b: {kind, name}}
 //	GET  /api/quant/job      the current job
 //	POST /api/quant/cancel   stop it after the current layer
 //
 // A job and a generation do not run at the same time: both need every processor core.
 func (s *Server) quantAPI(w http.ResponseWriter, r *http.Request, path string) {
-	if s.ModelDirs == nil {
+	s.mu.RLock()
+	dirs := s.ModelDirs
+	s.mu.RUnlock()
+	if dirs == nil {
 		httpError(w, http.StatusServiceUnavailable, errors.New("no model folders: config.json has no engine settings"))
 		return
 	}
-	type fileRef struct{ Kind, Name string }
+	type fileRef struct{ Kind, Name, Path string } // Path: a file outside the model folders
 	resolve := func(f fileRef) (string, error) {
-		dir, ok := s.ModelDirs[f.Kind]
-		if !ok || f.Name == "" || f.Name != filepath.Base(f.Name) || f.Name == "." || f.Name == ".." {
-			return "", fmt.Errorf("bad file %s/%s", f.Kind, f.Name)
+		if f.Path == "" {
+			return dirs.Find(f.Kind, f.Name)
 		}
-		p := filepath.Join(dir, f.Name)
-		if _, err := os.Stat(p); err != nil {
-			return "", fmt.Errorf("%s is not in %s", f.Name, dir)
-		}
-		return p, nil
+		out, err := quant.Outside(f.Path)
+		return out.Path, err
 	}
 	busy := func() bool { return s.CurrentEngine() != nil && s.generating() }
 	switch {
 	case path == "files" && r.Method == http.MethodGet:
-		writeJSON(w, quant.List(s.ModelDirs))
+		writeJSON(w, quant.List(dirs))
+	case path == "browse" && r.Method == http.MethodGet:
+		l, err := quant.Browse(r.URL.Query().Get("dir"))
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, l)
+	case path == "file" && r.Method == http.MethodGet:
+		f, err := quant.Outside(r.URL.Query().Get("path"))
+		if err != nil {
+			httpError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, f)
 	case path == "job" && r.Method == http.MethodGet:
 		writeJSON(w, s.quant.Current())
 	case path == "cancel" && r.Method == http.MethodPost:
@@ -679,6 +1021,10 @@ func (s *Server) quantAPI(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		req.ConvertRequest.Source = src
+		if req.Dir, req.Sub, err = quant.OutputDir(dirs, req.Source.Kind, src); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
 		if err := s.quant.Convert(req.ConvertRequest); err != nil {
 			httpError(w, http.StatusConflict, err)
 			return

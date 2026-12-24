@@ -3,12 +3,16 @@
 package hardware
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
 // Info is the PC as the UI shows it.
 type Info struct {
+	OS      string  `json:"os"`      // windows or linux
 	CPU     string  `json:"cpu"`     // e.g. "12th Gen Intel(R) Core(TM) i3-12100"
 	Threads int     `json:"threads"` // logical processors
 	RAMGB   float64 `json:"ram_gb"`  // total physical memory
@@ -20,6 +24,34 @@ type GPU struct {
 	Name   string `json:"name"`    // e.g. "NVIDIA GeForce GT 1030"
 	Vendor string `json:"vendor"`  // nvidia, amd, intel or other
 	VRAMMB int    `json:"vram_mb"` // 0 when the driver does not say
+	// Compute is NVIDIA's compute capability, the generation of the chip (3.x Kepler, 5.x Maxwell, 6.x Pascal,
+	// 7.x Volta / Turing, 8.x Ampere / Ada, 12.x Blackwell); 0 when unknown.
+	Compute float64 `json:"compute,omitempty"`
+	Driver  string  `json:"driver,omitempty"` // NVIDIA driver version, e.g. "566.36"
+}
+
+// OldDriver: the NVIDIA driver is too old for the CUDA 12 build (it needs 528.33 on Windows, 525.60 on Linux).
+func (g GPU) OldDriver() bool {
+	major, _, _ := strings.Cut(g.Driver, ".")
+	v, err := strconv.Atoi(major)
+	need := 528
+	if runtime.GOOS != "windows" {
+		need = 525
+	}
+	return err == nil && v < need
+}
+
+// Live is what changes while the PC runs, read anew for each status.
+type Live struct {
+	FreeRAMGB  float64 `json:"free_ram_gb"`  // 0: unknown
+	FreeDiskGB float64 `json:"free_disk_gb"` // where the models are; 0: unknown
+	Battery    bool    `json:"battery"`      // a laptop running on its battery: the processor and the card are slowed down
+}
+
+// Now reads Live; dir is the folder of the models.
+func Now(dir string) Live {
+	gb := func(b uint64) float64 { return float64(b/(1<<20)) / 1024 }
+	return Live{FreeRAMGB: gb(freeRAM()), FreeDiskGB: gb(freeDisk(dir)), Battery: onBattery()}
 }
 
 // BestGPU is the card worth computing on: NVIDIA first, then AMD, the larger memory first; nil if there is none
@@ -39,6 +71,74 @@ func (i Info) BestGPU() *GPU {
 	return best
 }
 
+// addCompute fills Compute and Driver from the output of
+// nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader
+// ("NVIDIA GeForce GT 1030, 6.1, 566.36" per card).
+func addCompute(list []GPU, csv string) {
+	for _, line := range strings.Split(csv, "\n") {
+		name, rest, ok := strings.Cut(strings.TrimSpace(line), ",")
+		cc, driver, _ := strings.Cut(rest, ",")
+		v, err := strconv.ParseFloat(strings.TrimSpace(cc), 64)
+		if !ok || err != nil {
+			continue
+		}
+		for i := range list {
+			if g := &list[i]; g.Vendor == "nvidia" && g.Name == strings.TrimSpace(name) {
+				g.Compute, g.Driver = v, strings.TrimSpace(driver)
+			}
+		}
+	}
+}
+
+// parseSMI reads the cards from
+// nvidia-smi --query-gpu=name,memory.total,compute_cap,driver_version --format=csv,noheader,nounits
+// ("NVIDIA GeForce GT 1030, 2048, 6.1, 550.163.01" per card).
+func parseSMI(csv string) []GPU {
+	var out []GPU
+	for _, line := range strings.Split(csv, "\n") {
+		f := strings.Split(line, ",")
+		if len(f) != 4 {
+			continue
+		}
+		for i := range f {
+			f[i] = strings.TrimSpace(f[i])
+		}
+		mb, _ := strconv.Atoi(f[1])
+		cc, _ := strconv.ParseFloat(f[2], 64)
+		out = append(out, GPU{Name: f[0], Vendor: "nvidia", VRAMMB: mb, Compute: cc, Driver: f[3]})
+	}
+	return out
+}
+
+// drmCards lists the AMD and Intel cards in dir (/sys/class/drm of Linux): device/vendor is the PCI vendor, and
+// amdgpu tells the memory in device/mem_info_vram_total. The exact name comes later from sd-server's log.
+func drmCards(dir string) []GPU {
+	var out []GPU
+	cards, _ := filepath.Glob(filepath.Join(dir, "card*", "device", "vendor"))
+	for _, p := range cards {
+		if strings.Contains(filepath.Base(filepath.Dir(filepath.Dir(p))), "-") { // card0-HDMI-A-1: a connector
+			continue
+		}
+		read := func(name string) string {
+			b, _ := os.ReadFile(filepath.Join(filepath.Dir(p), name))
+			return strings.TrimSpace(string(b))
+		}
+		switch read("vendor") {
+		case "0x1002":
+			g := GPU{Name: read("product_name"), Vendor: "amd"}
+			if g.Name == "" {
+				g.Name = "AMD Radeon"
+			}
+			b, _ := strconv.ParseUint(read("mem_info_vram_total"), 10, 64)
+			g.VRAMMB = int(b >> 20)
+			out = append(out, g)
+		case "0x8086":
+			out = append(out, GPU{Name: "Intel graphics", Vendor: "intel"})
+		}
+	}
+	return out
+}
+
 func vendorOf(name, provider string) string {
 	s := strings.ToLower(name + " " + provider)
 	switch {
@@ -55,7 +155,7 @@ func vendorOf(name, provider string) string {
 // Detect reads the CPU name and the RAM size; a field it cannot read stays empty.
 func Detect() Info {
 	cpu, ram := cpuName(), ramBytes()
-	return Info{CPU: tidy(cpu), Threads: runtime.NumCPU(), RAMGB: float64(ram) / (1 << 30), GPUs: gpus()}
+	return Info{OS: runtime.GOOS, CPU: tidy(cpu), Threads: runtime.NumCPU(), RAMGB: float64(ram) / (1 << 30), GPUs: gpus()}
 }
 
 // tidy drops the marketing noise from a CPU name: "12th Gen Intel(R) Core(TM) i3-12100" -> "Intel Core i3-12100".

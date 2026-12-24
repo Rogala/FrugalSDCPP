@@ -180,12 +180,13 @@ func startEngine(path string) *api.Server {
 		fmt.Printf("engine off: no \"engine\" settings in %s; the UI simulates generation\n", path)
 		return &api.Server{Reason: "no engine settings in " + path}
 	}
-	srv := &api.Server{Saver: &output.Saver{Dir: cfg.OutputDir}, ModelDirs: engine.ModelDirs(*cfg)}
+	srv := &api.Server{Saver: &output.Saver{Dir: cfg.OutputDir}, ModelDirs: engine.ModelDirs(*cfg), ConfigPath: path,
+		Choice: cfg.Build}
 	fmt.Printf("pictures are saved to %s\n", cfg.OutputDir)
 	if cfg.Build != "" {
 		hw := hardware.Detect()
 		srv.Hardware = &hw
-		b := sdcpp.Choose(hw)
+		b := sdcpp.Choose(hw, cfg.SdcppDir)
 		if cfg.Build != "auto" {
 			b = sdcpp.Builds[cfg.Build]
 		}

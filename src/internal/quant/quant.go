@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -16,12 +17,14 @@ import (
 	"time"
 
 	"frugalsdcpp/internal/convert"
+	"frugalsdcpp/internal/engine"
 )
 
 // File is a model file in one of the model folders.
 type File struct {
-	Kind   string  `json:"kind"` // the folder kind: diffusion_models, text_encoders, ...
-	Name   string  `json:"name"` // file name inside it
+	Kind   string  `json:"kind"`           // the folder kind: diffusion_models, text_encoders, ...
+	Name   string  `json:"name"`           // file name inside it
+	Path   string  `json:"path,omitempty"` // the full path of a file outside the model folders (Outside)
 	SizeGB float64 `json:"size_gb"`
 	Format string  `json:"format"` // bf16, fp8, int8, mixed, int4, ...
 	Layers int     `json:"layers"`
@@ -31,36 +34,26 @@ type File struct {
 	Out map[string]float64 `json:"out,omitempty"`
 }
 
-// List reads the headers of the .safetensors files in dirs (kind -> folder).
-func List(dirs map[string]string) []File {
+// List reads the headers of the .safetensors files in dirs.
+func List(dirs engine.Dirs) []File {
 	var out []File
-	for kind, dir := range dirs {
-		if dir == "" || kind == "loras" || kind == "vae" {
+	for kind, names := range dirs.List() {
+		if kind == "loras" || kind == "vae" {
 			continue // LoRAs and VAEs are small and stay as they are
 		}
-		list, _ := os.ReadDir(dir)
-		for _, e := range list {
-			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".safetensors") {
-				continue
-			}
-			p := filepath.Join(dir, e.Name())
-			info, err := e.Info()
+		for _, name := range names {
+			p, err := dirs.Find(kind, name)
 			if err != nil {
 				continue
 			}
-			f := File{Kind: kind, Name: e.Name(), SizeGB: math.Round(float64(info.Size())/1e7) / 100}
-			if s, err := convert.Describe(p); err == nil {
-				f.Format, f.Layers, f.Arch = s.Format, s.Layers, s.Arch
-			} else {
-				f.Format = "unreadable"
+			info, err := os.Stat(p)
+			if err != nil {
+				continue
 			}
-			f.Ours = strings.Contains(e.Name(), "_sdengine_")
-			if sizes, err := convert.OutputSizes(p); err == nil {
-				f.Out = map[string]float64{}
-				for m, n := range sizes {
-					f.Out[string(m)] = math.Round(float64(n)/1e7) / 100
-				}
-			}
+			f := File{Kind: kind, Name: name, SizeGB: math.Round(float64(info.Size())/1e7) / 100}
+			f.Ours = strings.Contains(name, "_sdengine_")
+			h := readHeader(p, info)
+			f.Format, f.Layers, f.Arch, f.Out = h.Format, h.Layers, h.Arch, h.Out
 			out = append(out, f)
 		}
 	}
@@ -73,6 +66,35 @@ func List(dirs map[string]string) []File {
 	return out
 }
 
+// headers keeps what was read from each file, so a large collection is read once, not every time a list opens.
+var headers sync.Map // headerKey -> File
+
+type headerKey struct {
+	path string
+	size int64
+	time time.Time
+}
+
+func readHeader(p string, info os.FileInfo) File {
+	key := headerKey{p, info.Size(), info.ModTime()}
+	if f, ok := headers.Load(key); ok {
+		return f.(File)
+	}
+	s, err := convert.Describe(p)
+	if err != nil {
+		return File{Format: "unreadable"} // not kept: the file may still be copied
+	}
+	f := File{Kind: kindOf(p), Format: s.Format, Layers: s.Layers, Arch: s.Arch}
+	if sizes, err := convert.OutputSizes(p); err == nil {
+		f.Out = map[string]float64{}
+		for m, n := range sizes {
+			f.Out[string(m)] = math.Round(float64(n)/1e7) / 100
+		}
+	}
+	headers.Store(key, f)
+	return f
+}
+
 // Job is the state of the current (or last) job.
 type Job struct {
 	Kind     string     `json:"kind"`  // convert, compare
@@ -81,7 +103,7 @@ type Job struct {
 	Log      []string   `json:"log"`
 	Started  time.Time  `json:"started"`
 	Seconds  float64    `json:"seconds"`
-	Output   string     `json:"output,omitempty"` // convert: the file written (name inside the folder)
+	Output   string     `json:"output,omitempty"` // convert: the file written (name inside the models folder)
 	Report   [][]string `json:"report,omitempty"` // compare: rows of label and value
 	Error    string     `json:"error,omitempty"`
 	canceled bool
@@ -167,9 +189,24 @@ func (r *Runner) canceled() bool {
 	return r.job.canceled
 }
 
-// ConvertRequest is one conversion; Output is a file name written next to Source.
+// OutputDir is where a converted file goes: the program's own folder of this kind, wherever the source lies, so an
+// original can stay on another disk. A source inside that folder keeps its sub-folder, returned as sub.
+func OutputDir(dirs engine.Dirs, kind, src string) (dir, sub string, err error) {
+	if kind != "diffusion_models" && kind != "text_encoders" && kind != "controlnet" || len(dirs[kind]) == 0 {
+		return "", "", fmt.Errorf("no models folder %q", kind)
+	}
+	own := dirs[kind][0]
+	if rel, err := filepath.Rel(own, filepath.Dir(src)); err == nil && filepath.IsLocal(rel) {
+		return filepath.Join(own, rel), filepath.ToSlash(rel), nil
+	}
+	return own, "", nil
+}
+
+// ConvertRequest is one conversion; Output is a file name written into Dir.
 type ConvertRequest struct {
-	Source       string `json:"source"` // full path, checked by the caller to be inside a model folder
+	Source       string `json:"-"` // full path, checked by the caller
+	Dir          string `json:"-"` // from OutputDir
+	Sub          string `json:"-"` // the part of Dir below the models folder
 	Output       string `json:"output"`
 	Mode         string `json:"mode"`
 	Group        int    `json:"group"`
@@ -183,7 +220,7 @@ func (r *Runner) Convert(req ConvertRequest) error {
 	if name != req.Output || !strings.EqualFold(filepath.Ext(name), ".safetensors") || name == filepath.Base(req.Source) {
 		return fmt.Errorf("output must be a new .safetensors file name, not %q", req.Output)
 	}
-	dst := filepath.Join(filepath.Dir(req.Source), name)
+	dst := filepath.Join(req.Dir, name)
 	if _, err := os.Stat(dst); err == nil {
 		return fmt.Errorf("%s exists already; choose another name or delete it first", name)
 	}
@@ -194,11 +231,14 @@ func (r *Runner) Convert(req ConvertRequest) error {
 			return fmt.Errorf("layers kept in float: %w", err)
 		}
 	}
+	if err := os.MkdirAll(req.Dir, 0o755); err != nil {
+		return err
+	}
 	j, err := r.begin("convert")
 	if err != nil {
 		return err
 	}
-	j.Output = name
+	j.Output = path.Join(req.Sub, name)
 	go func() {
 		r.logf("%s -> %s", filepath.Base(req.Source), name)
 		r.logf("mode %s, group %d", req.Mode, req.Group)
@@ -226,6 +266,7 @@ func (r *Runner) Convert(req ConvertRequest) error {
 		r.logf("done in %s: %d int8 layers, %d int4 layers, %d tensors kept; %.2f GB -> %.2f GB",
 			stats.Elapsed.Round(time.Second), stats.Int8Layers, stats.Int4Layers, stats.KeptTensors,
 			float64(stats.InBytes)/1e9, float64(stats.OutBytes)/1e9)
+		r.logf("saved to %s", dst)
 		if req.CompareAfter {
 			debug.FreeOSMemory()
 			r.logf("checking the result against the source...")

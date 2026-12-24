@@ -43,6 +43,9 @@ the Vulkan loader (`vulkan-1.dll`) that comes with the graphics driver. `sdcpp/c
 stable-diffusion.cpp build with the files its archives carry; FrugalSDCPP downloads it only for an NVIDIA card.
 `sdcpp/cuda12/` includes the NVIDIA CUDA runtime libraries (`cudart`, `cublas`), redistributed by
 stable-diffusion.cpp under the NVIDIA CUDA Toolkit license (https://docs.nvidia.com/cuda/eula/).
+On Linux it is our own build of stable-diffusion.cpp with `libcudart`, `libcublas` and `libcublasLt` of the CUDA Toolkit
+12.8, which Attachment A of that license allows to distribute with an application. They stay NVIDIA's property under that
+license and are only for use with FrugalSDCPP on NVIDIA graphics cards.
 
 ## Alpine.js
 

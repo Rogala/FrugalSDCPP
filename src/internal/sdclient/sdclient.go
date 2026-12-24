@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -158,6 +159,32 @@ func (c *Client) call(method, path string, in, out any) error {
 		return json.Unmarshal(data, out)
 	}
 	return nil
+}
+
+// LoRAPath is how sd-server names the LoRA file: by its plain name in the first LoRA folder, with a folder id in
+// front ("@id/name") in the others.
+func (c *Client) LoRAPath(file string) (string, error) {
+	var r struct {
+		LoRAs []struct {
+			Path string `json:"path"`
+		} `json:"loras"`
+	}
+	if err := c.call(http.MethodGet, "/sdcpp/v1/capabilities", nil, &r); err != nil {
+		return "", err
+	}
+	found := ""
+	for _, l := range r.LoRAs {
+		if l.Path == file {
+			return file, nil
+		}
+		if id, name, ok := strings.Cut(l.Path, "/"); ok && name == file && strings.HasPrefix(id, "@") && found == "" {
+			found = l.Path
+		}
+	}
+	if found == "" {
+		return "", fmt.Errorf("the engine does not see the LoRA %s", file)
+	}
+	return found, nil
 }
 
 // SubmitImage queues an image job and returns its id.

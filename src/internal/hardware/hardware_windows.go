@@ -1,9 +1,14 @@
 package hardware
 
 import (
+	"context"
 	"encoding/binary"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -36,14 +41,38 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
-func ramBytes() uint64 {
+func memory() memoryStatusEx {
 	m := memoryStatusEx{}
 	m.Length = uint32(unsafe.Sizeof(m))
 	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 	if r, _, _ := proc.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
+		return memoryStatusEx{}
+	}
+	return m
+}
+
+func ramBytes() uint64 { return memory().TotalPhys }
+func freeRAM() uint64  { return memory().AvailPhys }
+
+func freeDisk(dir string) uint64 {
+	p, err := syscall.UTF16PtrFromString(dir)
+	if err != nil || dir == "" {
 		return 0
 	}
-	return m.TotalPhys
+	var free uint64
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GetDiskFreeSpaceExW")
+	if r, _, _ := proc.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&free)), 0, 0); r == 0 {
+		return 0
+	}
+	return free
+}
+
+// onBattery reads SYSTEM_POWER_STATUS: ACLineStatus 0 is "on battery" (1: mains, 255: unknown).
+func onBattery() bool {
+	st := [12]byte{255}
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemPowerStatus")
+	r, _, _ := proc.Call(uintptr(unsafe.Pointer(&st[0])))
+	return r != 0 && st[0] == 0
 }
 
 // displayClass is the registry key of the "Display adapters" device class; each card is a numbered subkey
@@ -85,7 +114,27 @@ func gpus() []GPU {
 		}
 		out = append(out, GPU{Name: tidyGPU(name), Vendor: vendorOf(name, provider), VRAMMB: int(mem >> 20)})
 	}
+	for _, g := range out {
+		if g.Vendor == "nvidia" {
+			addCompute(out, nvidiaSMI())
+			break
+		}
+	}
 	return out
+}
+
+// nvidiaSMI asks NVIDIA's own tool, which comes with the driver, for the generation of each card; "" without it.
+func nvidiaSMI() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "nvidia-smi.exe"),
+		"--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	b, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func tidyGPU(s string) string {

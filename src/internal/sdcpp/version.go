@@ -13,7 +13,7 @@ import (
 // Info tells which stable-diffusion.cpp a build is, for the UI, the problem report and the release notes.
 type Info struct {
 	Build   string `json:"build"`             // "cpu", "vulkan" or "cuda12"
-	Version string `json:"version"`           // sd.cpp tag, e.g. "master-1266-da36a8e"
+	Version string `json:"version"`           // sd.cpp tag, e.g. "master-1282-96eeca1"
 	Patches string `json:"patches,omitempty"` // fingerprint of the FrugalSDCPP patches; empty for an official build
 }
 
@@ -23,7 +23,7 @@ var (
 )
 
 // versionOf reads the tag from sd-server --version. The official CUDA build says "version unknown, commit
-// da36a8e" (home, GT 1030, 2026-12-19): a commit that ends Tag is that tag, another one is shown as the commit.
+// 96eeca1" (home, GT 1030, 2026-12-19): a commit that ends Tag is that tag, another one is shown as the commit.
 func versionOf(out string) string {
 	v := ""
 	if m := versionRE.FindStringSubmatch(out); m != nil {
@@ -41,8 +41,8 @@ func versionOf(out string) string {
 	return v
 }
 
-// Describe asks the sd-server at server for its version ("stable-diffusion.cpp version master-1266-da36a8e+,
-// commit da36a8e", about 40 ms) and reads patches.stamp next to it, which our builds carry. build names the kind;
+// Describe asks the sd-server at server for its version ("stable-diffusion.cpp version master-1282-96eeca1+,
+// commit 96eeca1", about 40 ms) and reads patches.stamp next to it, which our builds carry. build names the kind;
 // empty, it is guessed from the folder name. An empty Version means it could not be read (no file, or no answer
 // within 5 s).
 func Describe(server, build string) Info {

@@ -4,9 +4,14 @@ package hardware
 
 import (
 	"bufio"
+	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // cpuName reads "model name" from /proc/cpuinfo (Linux); elsewhere it stays empty.
@@ -25,14 +30,37 @@ func cpuName() string {
 	return ""
 }
 
-// ramBytes reads MemTotal from /proc/meminfo (Linux); elsewhere it is 0.
-func ramBytes() uint64 {
+// ramBytes and freeRAM read /proc/meminfo (Linux); elsewhere they are 0.
+func ramBytes() uint64 { return meminfo("MemTotal:") }
+func freeRAM() uint64  { return meminfo("MemAvailable:") }
+
+func freeDisk(dir string) uint64 {
+	var st syscall.Statfs_t
+	if dir == "" || syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize)
+}
+
+// onBattery: Linux lists the charger as a power supply of type Mains.
+func onBattery() bool {
+	types, _ := filepath.Glob("/sys/class/power_supply/*/type")
+	for _, p := range types {
+		if b, _ := os.ReadFile(p); strings.TrimSpace(string(b)) == "Mains" {
+			on, err := os.ReadFile(filepath.Join(filepath.Dir(p), "online"))
+			return err == nil && strings.TrimSpace(string(on)) == "0"
+		}
+	}
+	return false
+}
+
+func meminfo(field string) uint64 {
 	b, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return 0
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == field {
 			kb, _ := strconv.ParseUint(f[1], 10, 64)
 			return kb * 1024
 		}
@@ -40,5 +68,20 @@ func ramBytes() uint64 {
 	return 0
 }
 
-// gpus is not looked up outside Windows yet: FrugalSDCPP then uses the CPU build unless config.json names another.
-func gpus() []GPU { return nil }
+// gpus lists the cards of Linux (/sys/class/drm). NVIDIA cards come from nvidia-smi, which is installed with
+// NVIDIA's driver: without that driver (nouveau) a card is not listed, and the processor does the work.
+func gpus() []GPU {
+	out := parseSMI(nvidiaSMI())
+	return append(out, drmCards("/sys/class/drm")...)
+}
+
+func nvidiaSMI() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total,compute_cap,driver_version",
+		"--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}

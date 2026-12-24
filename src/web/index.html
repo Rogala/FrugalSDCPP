@@ -6,7 +6,7 @@
 <title>FrugalSDCPP</title>
 <script>
   // Apply the saved theme before the first paint.
-  try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("sdengine.ui.v1")).theme || "dark"; } catch (e) {}
+  try { const u = JSON.parse(localStorage.getItem("sdengine.ui.v1")); document.documentElement.dataset.theme = u.theme || "dark"; document.documentElement.style.setProperty("--bigger", `${u.bigger || 0}px`); } catch (e) {}
 </script>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="stylesheet" href="app.css">
@@ -16,12 +16,22 @@
 <body x-data :class="{ 'dock-only': $store.ui.dockOnly }">
 
 <header class="topbar" x-show="!$store.ui.dockOnly">
-  <button class="gear" @click="$store.ui.settingsOpen = true" :title="t('Settings')" aria-label="Settings">&#9881;</button>
-  <a class="help" href="help.html" target="_blank" rel="noopener" :title="t('How to use FrugalSDCPP')">HELP</a>
   <span class="brand"><img src="logo.png" alt="">FrugalSDCPP <span class="beta" :title="$store.ui.version">BETA</span></span>
+  <a class="help" href="help.html" target="_blank" rel="noopener" :title="t('How to use FrugalSDCPP')">HELP</a>
+  <button class="gear" @click="$store.ui.settingsOpen = true" :title="t('Settings')" aria-label="Settings">&#9881;</button>
   <span class="mock" :class="'engine-' + $store.ui.engine.status" x-text="engineText()" :title="$store.ui.engine.error"></span>
   <a class="link report" :href="reportURL()" target="_blank" rel="noopener" x-text="t('Report a problem')"
      :title="t('Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.')"></a>
+  <div class="seg themes textsize" role="group" :aria-label="t('Text size')" :title="t('Text size')">
+    <template x-for="n in [0, 1, 2]" :key="n">
+      <button :class="{ active: $store.ui.bigger === n }" :aria-pressed="$store.ui.bigger === n" @click="$store.ui.bigger = n" x-text="n ? '+' + n : 'A'"></button>
+    </template>
+  </div>
+  <div class="seg themes" role="group" :aria-label="t('Theme')" :title="t('Theme')">
+    <template x-for="th in ['dark','light']" :key="th">
+      <button :class="{ active: $store.ui.theme === th }" :aria-pressed="$store.ui.theme === th" @click="$store.ui.theme = th" x-text="t(cap(th))"></button>
+    </template>
+  </div>
 </header>
 
 <header class="topbar" x-show="$store.ui.dockOnly" x-cloak>
@@ -55,9 +65,44 @@
         <div x-text="t('This build is not published yet: put an sd-server build into the sdcpp folder by hand.')"></div>
       </template>
     </div>
+    <!-- A faster engine to download; the program works without it. -->
+    <div class="sdcpp-card" x-show="offerShown()" x-cloak>
+      <template x-if="sdcppOffer()">
+        <div>
+          <b x-text="t('A faster engine for your NVIDIA card')"></b>
+          <div x-text="t('FrugalSDCPP already works, through Vulkan. With CUDA a picture took 109 s instead of 153 s on a GT 1030. You can go on working while it downloads.')"></div>
+          <span x-text="sdcppSize(sdcppOffer().size)"></span> <span x-text="t('from')"></span>
+          <a :href="sdcppOffer().page" target="_blank" rel="noopener" x-text="sdcppOffer().page"></a>.
+          <span x-text="t('Every file is checked against its SHA-256 before it is used.')"></span>
+          <div class="sdcpp-actions" x-show="!offerLoading()">
+            <button class="primary" @click="sdcppDownload()" x-text="t('Download')"></button>
+            <button class="link" @click="$store.ui.offerLater = true" x-text="t('Later')"></button>
+          </div>
+          <div x-show="offerLoading()">
+            <progress :value="sdcppOffer().download.done" :max="sdcppOffer().download.total"></progress>
+            <span x-text="`${sdcppSize(sdcppOffer().download.done)} / ${sdcppSize(sdcppOffer().download.total)}`"></span>
+          </div>
+          <div class="error" x-show="sdcppOffer().download.state === 'failed'"
+            x-text="`${t('Download failed')}: ${sdcppOffer().download.error}`"></div>
+        </div>
+      </template>
+    </div>
+    <div class="sdcpp-card" x-show="pcTestOffer()" x-cloak>
+      <b x-text="t('First start: a test of this PC')"></b>
+      <div class="dim" x-text="hwText()"></div>
+      <div x-text="t('Up to 3 minutes, once: FrugalSDCPP makes a small test picture and picks the best model format, picture size and time estimates for this PC.')"></div>
+      <div class="warn-line"><b x-text="'⚠ ' + t('Close all other programs before the test and do not use the PC until it ends: otherwise the result will be wrong.')"></b></div>
+      <template x-for="w in pcWarnings()" :key="w"><div class="warn-line" x-text="'⚠ ' + w"></div></template>
+      <div x-show="!pcTestReady()" x-text="t(emptyFolders().length ? 'First add the model files: the check needs them.' : PICK_FIRST)"></div>
+      <div class="sdcpp-actions">
+        <button class="primary" x-show="pcTestReady()" @click="pcTest()" x-text="t('Check this PC')"></button>
+        <button x-show="emptyFolders().length > 0" @click="downloadMissing()" x-text="t('Where to get…')"></button>
+        <button class="link" @click="pcTestSkip()" x-text="t('Later')"></button>
+      </div>
+    </div>
     <div class="stage" id="stage">
       <div class="placeholder" id="placeholder" x-show="$store.ui.mode !== 'quant'" x-text="t('Your image appears here')"></div>
-      <canvas id="result" hidden x-show="$store.ui.mode !== 'quant'"></canvas>
+      <canvas id="result" hidden x-show="$store.ui.mode !== 'quant'" :class="{ zoom: !$store.ui.running }" @click="openViewer()"></canvas>
       <div class="job" x-show="$store.ui.mode === 'quant'" x-cloak>
         <div class="job-empty" x-show="!$store.ui.job.log.length" x-text="t('Choose a model in the dock and press Convert. Progress and the result appear here.')"></div>
         <pre class="job-log" x-show="$store.ui.job.log.length" x-ref="jobLog" x-text="$store.ui.job.log.join('\n')"
@@ -69,7 +114,11 @@
       </div>
     </div>
 
-    <div class="gallery" id="gallery" aria-label="Session gallery" x-show="$store.ui.mode !== 'quant'"></div>
+    <div class="work-rows">
+    <div class="gallery-row" x-show="$store.ui.mode !== 'quant' && ($store.ui.picTotal || $store.ui.hasResult)" x-cloak>
+      <div class="gallery" id="gallery" aria-label="Session gallery"></div>
+      <button class="all-pictures" x-show="$store.ui.picTotal" @click="openPictures()"><span x-text="t('Gallery')"></span> <span class="dim" x-text="$store.ui.picTotal"></span></button>
+    </div>
 
     <div class="prompt-row">
       <textarea id="prompt" rows="3" x-model="$store.ui.prompt" :placeholder="t('Describe the image…')" x-show="$store.ui.mode !== 'quant'"
@@ -83,7 +132,9 @@
         </div>
       </div>
     </div>
+    </div>
     <!-- This PC and the stable-diffusion.cpp build that makes the pictures (user, 2026-12-19: under the prompt). -->
+    <div class="stage-warn" x-show="cardUnused()" x-text="'⚠ ' + t('The graphics card is not used: the engine cannot see it and works on the processor. Update the card\'s driver; in Docker, start with --runtime nvidia --gpus all (NVIDIA).')"></div>
     <div class="pcline" x-text="hwText() + (buildText() ? ' · ' + buildText() : '')"
          :title="hwText() + '\n' + t('The stable-diffusion.cpp that makes the pictures on this PC') + ': ' + buildText()"></div>
   </section>
@@ -99,63 +150,41 @@
         <span class="dim" x-show="$store.ui.loaderOpen" x-text="`~${ramPeak()} GB ${t('RAM peak')}`"></span>
       </div>
       <div class="bundle-rows" x-show="$store.ui.loaderOpen">
-          <div class="bundle-row">
-            <span class="role" x-text="t('Model')"></span>
-            <select class="grow" x-model="$store.ui.model">
-              <template x-for="m in MOCK.models" :key="m.id">
-                <option :value="m.id" :selected="m.id === $store.ui.model" x-text="m.role ? `${m.name} — ${t(m.role)}` : m.name"></option>
-              </template>
-            </select>
-          </div>
+          <!-- Each list is the folder itself: any file in it, with its sub-folders (openPicker). -->
           <div class="bundle-row">
             <span class="role" x-text="t('Diffusion model')"></span>
-            <select class="grow" x-model="$store.ui.weights" :title="fileName(ditPart())">
-              <template x-for="w in weightList()" :key="w">
-                <option :value="w" :selected="w === $store.ui.weights" x-text="($store.ui.scanTick, fileName(model().dit[w]) + fileMark(model().dit[w]))"></option>
-              </template>
-            </select>
-            <span class="dim size" x-text="gbText(ditPart())"></span>
-            <b :class="partOK(ditPart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(ditPart()) ? '✓' : fileMark(ditPart()).trim())" :title="needsConvert(ditPart()) ? t('Convert this file first: the engine cannot read its NVFP4 layers.') : ''"></b>
+            <button class="grow file-pick" @click="openPicker($el, 'dit')" x-text="pickText('dit')" :title="pickTitle(PICK.dit.cur())"></button>
+            <span class="dim size" x-text="curFile('dit') ? gbText(PICK.dit.cur()) : ''"></span>
+            <b :class="partOK(PICK.dit.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.dit.cur()) ? '✓' : fileMark(PICK.dit.cur()).trim())"></b>
           </div>
           <div class="bundle-row">
             <span class="role" x-text="t('Text encoder')"></span>
-            <select class="grow" x-model="$store.ui.te[model().family]" :title="fileName(tePart())">
-              <template x-for="p in shownParts(fam().te)" :key="p.file">
-                <option :value="p.file" :selected="p.file === tePart().file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))" :title="p.label"></option>
-              </template>
-            </select>
-            <span class="dim size" x-text="gbText(tePart())"></span>
-            <b :class="partOK(tePart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(tePart()) ? '✓' : fileMark(tePart()).trim())" :title="needsConvert(tePart()) ? t('Convert this file first: the engine cannot read its NVFP4 layers.') : ''"></b>
+            <button class="grow file-pick" @click="openPicker($el, 'te')" x-text="pickText('te')" :title="pickTitle(PICK.te.cur())"></button>
+            <span class="dim size" x-text="curFile('te') ? gbText(PICK.te.cur()) : ''"></span>
+            <b :class="partOK(PICK.te.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.te.cur()) ? '✓' : fileMark(PICK.te.cur()).trim())"></b>
           </div>
-          <div class="bundle-row" x-show="fam().clip">
-            <span class="role">CLIP-L</span>
-            <select class="grow" x-model="$store.ui.clip[model().family]" :title="fileName(clipPart())">
-              <template x-for="p in (fam().clip ? shownParts(fam().clip) : [])" :key="p.file">
-                <option :value="p.file" :selected="p.file === (clipPart() || {}).file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))"></option>
-              </template>
-            </select>
-            <span class="dim size" x-text="clipPart() ? gbText(clipPart()) : ''"></span>
-            <b :class="partOK(clipPart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(clipPart()) ? '✓' : fileMark(clipPart()).trim())"></b>
+          <div class="bundle-row" x-show="clipPart()">
+            <span class="role" >CLIP-L</span>
+            <button class="grow file-pick" @click="openPicker($el, 'clip')" x-text="pickText('clip')" :title="pickTitle(PICK.clip.cur())"></button>
+            <span class="dim size" x-text="curFile('clip') ? gbText(PICK.clip.cur()) : ''"></span>
+            <b :class="partOK(PICK.clip.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.clip.cur()) ? '✓' : fileMark(PICK.clip.cur()).trim())"></b>
           </div>
           <div class="bundle-row">
-            <span class="role">VAE</span>
-            <select class="grow" x-model="$store.ui.vae[model().family]" :title="fileName(vaePart())">
-              <template x-for="p in shownParts(fam().vae)" :key="p.file">
-                <option :value="p.file" :selected="p.file === vaePart().file" x-text="($store.ui.scanTick, fileName(p) + fileMark(p))" :title="t(p.label)"></option>
-              </template>
-            </select>
-            <span class="dim size" x-text="gbText(vaePart())"></span>
-            <b :class="partOK(vaePart()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(vaePart()) ? '✓' : fileMark(vaePart()).trim())"></b>
+            <span class="role" >VAE</span>
+            <button class="grow file-pick" @click="openPicker($el, 'vae')" x-text="pickText('vae')" :title="pickTitle(PICK.vae.cur())"></button>
+            <span class="dim size" x-text="curFile('vae') ? gbText(PICK.vae.cur()) : ''"></span>
+            <b :class="partOK(PICK.vae.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.vae.cur()) ? '✓' : fileMark(PICK.vae.cur()).trim())"></b>
           </div>
           <div class="bundle-row">
             <span class="role" x-text="t('Speed')"></span>
             <div class="seg small grow">
               <template x-for="sp in model().speeds" :key="sp.id">
                 <button :class="{ active: $store.ui.speed === sp.id && $store.ui.steps === sp.steps }" @click="setSpeed(sp)"
-                        :disabled="!speedReady(sp)" :title="speedReady(sp) ? '' : t('Needs the turbo LoRA in the LoRA folder')"
                         x-text="`${t(sp.label)} · ${sp.steps}`"></button>
               </template>
             </div>
+            <input type="number" class="steps" :class="{ active: customSteps() }" min="1" :max="MAX_STEPS" step="1" :title="t('Steps')" :aria-label="t('Steps')"
+                   x-model.number="$store.ui.steps" @change="fixSteps()">
           </div>
           <div class="bundle-row top">
             <span class="role" x-text="t('Sampling')"></span>
@@ -173,25 +202,22 @@
           <template x-for="(l, i) in $store.ui.loras" :key="l.id">
             <div class="bundle-row lora" :class="{ off: !l.on }" :title="l.on ? '' : t('Off: not used in generation')">
               <span class="role"><label class="check"><input type="checkbox" x-model="l.on"> <span x-text="`LoRA ${i + 1}`"></span></label></span>
-              <select class="grow" x-model="l.name" :title="l.name" :disabled="!l.on" @change="l.weight = loraInfo(l.name).strength">
-                <template x-for="f in loraList()" :key="f.file"><option :value="f.file" :selected="f.file === l.name"
-                  x-text="($store.ui.scanTick, fileName(f) + (f.have ? '' : ' ✗'))" :title="f.label"></option></template>
-              </select>
+              <button class="grow file-pick" :disabled="!l.on" @click="openPicker($el, 'lora', i)" x-text="pickText('lora', i)" :title="pickTitle(loraInfo(l.name))"></button>
               <input type="range" class="lora-w" min="-2" max="2" step="0.05" x-model.number="l.weight" :title="t('Weight')" :disabled="!l.on">
               <output class="dim size" x-text="l.on ? l.weight.toFixed(2) : t('off')"></output>
               <button class="x" @click="$store.ui.loras.splice(i, 1)" :title="t('Remove')">&times;</button>
             </div>
           </template>
           <div class="row">
-            <button class="link" @click="addLora()" x-show="$store.ui.loras.length < 3" :disabled="!loraNames().length"
-                    x-text="loraNames().length ? t('+ Add LoRA (up to 3)') : t('No LoRA for this model in the LoRA folder')"></button>
-            <button class="link" @click="scanModels()" :title="t('Files put into the model folders show up in the lists as “other”.')"
+            <button class="link" @click="addLora()" x-show="$store.ui.loras.length < 3" :disabled="!pickItems('loras').length"
+                    x-text="pickItems('loras').length ? t('+ Add LoRA (up to 3)') : `${t('No files in the folder')} loras`"></button>
+            <button class="link" @click="scanModels()"
                     x-text="t('Look in the folders again')"></button>
           </div>
       </div>
-      <div class="row missing" x-show="missingAll().length">
-        <span class="bad" x-text="`${t('Missing')}: ${missingAll().map(t).join(', ')}`"></span>
-        <button class="link" @click="downloadMissing()" x-text="t('Where to get…')"></button>
+      <div class="row missing" x-show="!bundleOK()">
+        <span class="bad" x-text="`${t('Missing')}: ${missing().map(t).join(', ')}`"></span>
+        <button class="link" x-show="emptyFolders().length > 0" @click="downloadMissing()" x-text="t('Where to get…')"></button>
       </div>
     </section>
     <div class="dock-head">
@@ -220,13 +246,9 @@
         <div class="field cn-model" x-show="$store.ui.mode === 'controlnet'">
           <div class="row nowrap">
             <span class="dim" x-text="t('Model')"></span>
-            <select class="grow" x-model="$store.ui.cnModel[model().family]" :title="fileName(cnPart())">
-              <template x-for="p in fam().controlnet" :key="p.file">
-                <option :value="p.file" :selected="p.file === cnPart().file" x-text="($store.ui.scanTick, p.builtin ? t(p.label) : fileName(p) + (p.have ? '' : ' ✗'))" :title="p.builtin ? '' : t(p.label)"></option>
-              </template>
-            </select>
+            <button class="grow file-pick" @click="openPicker($el, 'cn')" x-text="pickText('cn')" :title="pickTitle(cnPart())"></button>
             <b :class="cnPart().have ? 'ok' : 'bad'" x-text="cnPart().have ? '✓' : '✗'"></b>
-            <button class="link" x-show="!cnPart().have" @click="downloadPart(cnPart())" x-text="t('Where to get…')"></button>
+            <button class="link" x-show="!pickItems('controlnet').length && !cnPart().have" @click="S().getParts = [{ role: 'ControlNet' }]" x-text="t('Where to get…')"></button>
           </div>
           <div class="types" :title="t('One Union model holds several control types; each control image picks its own. Canny is made from any picture; for the others give a ready map (depth, pose…) until their preprocessors are added.')">
             <template x-for="ty in cnPart().types" :key="ty.id">
@@ -329,7 +351,7 @@
             </div>
             <template x-if="curControl()">
               <div class="ctl-opts">
-                <p class="hint" x-show="cnPart().builtin" x-text="t('This model has no ControlNet file: the map guides an Edit of the picture, so strength and stop do not apply.')"></p>
+                <p class="hint" x-show="cnPart().builtin" x-text="t('Without a ControlNet file the map guides an Edit of the picture: strength and stop do not apply, and the model must be able to edit pictures.')"></p>
                 <label class="slider" x-show="!cnPart().builtin"><span x-text="t('Strength')"></span>
                   <input type="range" min="0" max="2" step="0.05" x-model.number="curControl().strength">
                   <output x-text="curControl().strength.toFixed(2)"></output></label>
@@ -354,13 +376,22 @@
             <template x-for="f in convertSources()" :key="quantKey(f)">
               <label class="file-item" :class="{ active: $store.ui.quant.source === quantKey(f) }">
                 <input type="radio" name="qsrc" :value="quantKey(f)" x-model="$store.ui.quant.source" :disabled="$store.ui.running">
-                <span class="grow"><b x-text="f.name"></b><small x-text="`${t(KIND_LABEL[f.kind] || f.kind)} · ${f.format} · ${f.size_gb} GB`"></small></span>
+                <span class="grow"><b x-text="f.path ? baseName(f.name) : f.name"></b><small x-text="`${t(KIND_LABEL[f.kind] || f.kind)} · ${f.format} · ${f.size_gb} GB`"></small>
+                  <small x-show="f.path" x-text="f.path"></small></span>
+                <button class="x" x-show="f.path" :disabled="$store.ui.running" @click.prevent="outsideForget(f)" :title="t('Take it off this list (the file stays on the disk)')">&times;</button>
               </label>
             </template>
             <div class="dim" x-show="!convertSources().length" x-text="t('No original files to convert yet.')"></div>
           </div>
-          <div class="dim" x-text="t('Sources: bf16, fp16, fp32, fp8 or nvfp4 safetensors. Put the file into its models folder (diffusion_models, text_encoders or controlnet) and it shows up here; the result is written next to it.')"></div>
+          <button @click="browseTo($store.ui.quant.dir)" :disabled="$store.ui.running" x-text="t('Choose a file from another folder…')"></button>
+          <div class="dim" x-text="t('Sources: bf16, fp16, fp32, fp8 or nvfp4 safetensors, from the models folders or any other folder: nothing is copied. The result is always saved in the models folder of this program.')"></div>
         </div>
+        <template x-if="quantSource() && quantSource().path">
+          <label class="field"><span x-text="t('What this file is (the result goes to its folder)')"></span>
+            <select @change="outsideKind(quantSource(), $event.target.value)" :disabled="$store.ui.running">
+              <template x-for="(label, k) in KIND_LABEL" :key="k"><option :value="k" :selected="quantSource() && quantSource().kind === k" x-text="`${t(label)} → models/${k}`"></option></template>
+            </select></label>
+        </template>
 
         <div class="field"><span x-text="t('Target')"></span>
           <div class="seg">
@@ -469,7 +500,11 @@
                     :placeholder="$store.ui.cfg <= 1 ? t('Not used at CFG 1 (Turbo)') : t('What to avoid')"></textarea>
         </label>
 
-        <div class="estimate" x-text="estimateText()"></div>
+        <div class="estimate">
+          <span x-text="estimateText()"></span>
+          <button class="link" x-show="fasterText()" x-text="fasterText()" @click="useFaster()" :disabled="$store.ui.running"></button>
+          <div class="warn-line" x-show="vulkanTooBig()" x-text="'⚠ ' + t('This size often fails on a small graphics card with Vulkan: choose 768 or smaller')"></div>
+        </div>
       </div>
 
       <!-- Styles -->
@@ -515,6 +550,20 @@
 </main>
 
 <!-- Full-screen mask editor (inpaint) -->
+<!-- The finished picture over the whole page (user, 2026-12-23): one click opens it, the next one closes it. -->
+<dialog id="viewer" class="viewer" @click="$event.target.closest('.view-btn') || $el.close()" @keydown="viewerKey($event)">
+  <canvas id="viewBig"></canvas>
+  <button class="view-btn view-prev" @click="viewerMove(1)" :title="t('Previous')">&#8249;</button>
+  <button class="view-btn view-next" @click="viewerMove(-1)" :title="t('Next')">&#8250;</button>
+</dialog>
+<!-- Our menu on a picture in place of the browser's. A manual popover: it must be above the open dialog, and an auto
+     one closes by itself on Linux, where the menu event comes before the button is released. -->
+<div id="picMenu" class="pic-menu" popover="manual">
+  <button id="picMenuOpen" @click="picMenuDo(openViewer)" x-text="t('Open large')"></button>
+  <button id="picMenuCopy" @click="picMenuDo(copyPicture)" x-text="t('Copy')"></button>
+  <button @click="picMenuDo(savePictureAs)" x-text="t('Save a copy')"></button>
+</div>
+
 <dialog id="maskEditor" class="editor" x-effect="$store.ui.maskEditor ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
         @close="closeMaskEditor()" @keydown="maskEditorKey($event)">
   <div class="editor-bar">
@@ -544,6 +593,100 @@
   <div class="ring" id="edRing" hidden></div>
 </dialog>
 
+<!-- The files of one model folder, like in a file manager: sub-folders first, then files. -->
+<div id="filePicker" class="picker" popover @toggle="pickerToggled($event)" @keydown="pickerKey($event)">
+  <template x-for="r in pickerRows()" :key="r.key">
+    <button :class="{ active: r.active }" :style="`padding-left:${8 + r.depth * 16}px`" :title="r.dir ? '' : pickTitle(r.item)" @click="pickerDo(r)">
+      <span class="arrow" x-text="r.open ? '▾' : '▸'" x-show="r.dir"></span>
+      <span class="folder" x-text="r.open ? '📂' : '📁'" x-show="r.dir"></span>
+      <span class="grow" x-text="r.name + (r.item ? fileMark(r.item) : '')"></span>
+      <span class="dim" x-show="r.item" x-text="r.item ? gbText(r.item) : ''"></span>
+    </button>
+  </template>
+  <p class="hint" x-show="$store.ui.picker.kind && !pickerRows().length" x-text="$store.ui.picker.kind ? `${t('No files in the folder')} ${PICK[$store.ui.picker.kind].folder}` : ''"></p>
+</div>
+
+<!-- A source for the converter from any folder of this PC -->
+<dialog id="browseFiles" x-effect="$store.ui.browse ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
+        @close="$store.ui.browse = null" @click="$event.target === $el && $el.close()">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 x-text="t('Choose a model file')"></h2>
+      <button class="x" @click="$store.ui.browse = null" :title="t('Close')">&times;</button>
+    </div>
+    <template x-if="$store.ui.browse">
+      <div class="browse">
+        <div class="row nowrap">
+          <button @click="browseTo($store.ui.browse.parent)" :disabled="!$store.ui.browse.dir" :title="t('Up')">↑</button>
+          <input class="grow" type="text" :value="$store.ui.browse.dir" :placeholder="t('Path to a folder')" @keydown.enter.prevent="browseTo($event.target.value.trim())">
+        </div>
+        <div class="browse-list">
+          <template x-for="d in $store.ui.browse.folders" :key="d.path">
+            <button @click="browseTo(d.path)"><span class="folder">📁</span><span class="grow" x-text="d.name"></span></button>
+          </template>
+          <template x-for="f in $store.ui.browse.files" :key="f.path">
+            <button :disabled="!f.out" @click="browsePick(f)" :title="f.out ? f.path : t('This file cannot be converted: it is converted already or has no layers to convert.')">
+              <span class="grow" x-text="baseName(f.name)"></span><span class="dim" x-text="`${f.format || '?'} · ${f.size_gb} GB`"></span></button>
+          </template>
+          <p class="hint" x-show="!$store.ui.browse.folders.length && !$store.ui.browse.files.length" x-text="t('No folders and no safetensors files here.')"></p>
+        </div>
+      </div>
+    </template>
+  </div>
+</dialog>
+
+<!-- The pictures of the output folder: the days by month, a day's thumbnails, one picture with its settings -->
+<dialog id="pictures" class="pictures" x-effect="$store.ui.pics ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
+        @close="closePictures()" @keydown="picturesKey($event)" @cancel="if (picturesBack()) { $event.preventDefault(); picturesUp() }"
+        @click="$event.target === $el && $el.close()">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <button x-show="picturesBack()" @click="picturesUp()" x-text="'‹ ' + picturesBack()"></button>
+      <h2 :class="{ month: $store.ui.pics && $store.ui.pics.month && !$store.ui.pics.day }" x-show="picturesTitle()" x-text="picturesTitle()"></h2>
+      <div class="pic-years" x-show="$store.ui.pics && !$store.ui.pics.day">
+        <template x-for="y in pictureYears()" :key="y">
+          <button :class="{ on: $store.ui.pics && $store.ui.pics.year === y }" @click="openYear(y)" x-text="y === OTHER ? t('Other') : y"></button>
+        </template>
+      </div>
+      <button class="x" @click="closePictures()" :title="t('Close')">&times;</button>
+    </div>
+    <p class="pics-error" x-show="$store.ui.pics && $store.ui.pics.error" x-text="$store.ui.pics && $store.ui.pics.error"></p>
+    <div class="pic-tiles" x-show="$store.ui.pics && !$store.ui.pics.day"
+         :class="$store.ui.pics && ($store.ui.pics.year === OTHER ? '' : $store.ui.pics.month ? 'month' : 'year')">
+      <template x-for="d in pictureTiles()" :key="d.key">
+        <button :disabled="!d.count" @click="d.open()"><img x-show="d.cover" :src="d.cover || null" alt="">
+          <span><b x-text="d.name"></b> <span x-show="d.count" x-text="d.count"></span></span></button>
+      </template>
+    </div>
+    <div class="pics-list" x-show="$store.ui.pics && $store.ui.pics.day && !shownPicture()">
+      <div class="pics-grid">
+        <template x-for="(p, i) in ($store.ui.pics || { list: [] }).list" :key="p.file">
+          <button @click="showPicture(i)" :title="readParameters(p.parameters).prompt || p.file"><img :src="picURL(p, 'thumb')" loading="lazy" alt=""></button>
+        </template>
+      </div>
+      <button x-show="$store.ui.pics && $store.ui.pics.list.length < $store.ui.pics.total" :disabled="$store.ui.pics && $store.ui.pics.busy" @click="morePictures()" x-text="t('Show more')"></button>
+    </div>
+    <div class="pic-one" x-show="shownPicture()">
+      <div class="pic-frame">
+        <canvas id="allBig"></canvas>
+        <button class="view-btn view-prev" x-show="$store.ui.pics && $store.ui.pics.cur > 0" @click="showPicture($store.ui.pics.cur - 1)" :title="t('Previous')">&#8249;</button>
+        <button class="view-btn view-next" x-show="$store.ui.pics && $store.ui.pics.cur + 1 < $store.ui.pics.list.length" @click="showPicture($store.ui.pics.cur + 1)" :title="t('Next')">&#8250;</button>
+      </div>
+      <div class="pic-info">
+        <p x-text="shownParams().prompt"></p>
+        <p class="hint" x-show="shownParams().negative" x-text="t('Negative prompt') + ': ' + shownParams().negative"></p>
+        <p class="hint" x-text="shownSettings()"></p>
+        <p class="hint" x-text="(shownPicture() || {}).file"></p>
+        <div class="row">
+          <button class="primary" @click="useSettings(shownParams()); closePictures()" x-text="t('Use these settings')"></button>
+          <button @click="if (shown) { asInput(shown.canvas); closePictures() }" x-text="t('To input')"></button>
+          <button @click="shown && savePictureAs('shown')" x-text="t('Save a copy')"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</dialog>
+
 <!-- Where to get missing files: official pages only -->
 <dialog id="getFiles" x-effect="$store.ui.getParts.length ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
         @close="$store.ui.getParts = []" @click="$event.target === $el && $el.close()">
@@ -553,25 +696,11 @@
       <button class="x" @click="$store.ui.getParts = []" :title="t('Close')">&times;</button>
     </div>
     <p class="hint" x-text="t('FrugalSDCPP does not download models. Get each file from its official page, put it into the folder shown, then press Check again.')"></p>
-    <template x-for="p in $store.ui.getParts" :key="p.file">
-      <section class="get-item">
-        <div><b x-text="t(p.role)"></b> · <span class="mono" x-text="p.file"></span>
-          <span class="dim" x-show="p.gb" x-text="`· ${p.gb} GB`"></span></div>
-        <template x-if="p.ours">
-          <div class="row">
-            <span x-text="t('Our format: make it on the QUANTIZATION tab from the official weights.')"></span>
-            <a :href="p.page" target="_blank" rel="noopener" x-show="p.page" x-text="t('Official page') + ' ↗'"></a>
-            <button @click="convertFromGet()" x-text="t('Open QUANTIZATION')"></button>
-          </div>
-        </template>
-        <template x-if="!p.ours">
-          <div class="row">
-            <a :href="p.page" target="_blank" rel="noopener" x-text="t('Official page') + ' ↗'"></a>
-            <span class="dim" x-text="`${t('Put it into')}: ${$store.ui.dirModels}\\${ROLE_DIR[p.role] || ''}`"></span>
-          </div>
-        </template>
-      </section>
+    <template x-for="p in $store.ui.getParts" :key="p.role">
+      <section class="get-item"><b x-text="t(p.role)"></b> · <span x-text="`${t('Put it into')}: models/${ROLE_DIR[p.role]}`"></span></section>
     </template>
+    <p class="hint"><span x-text="t('Models we tested (others can work too)')"></span>:
+      <template x-for="m in MOCK.models.filter((x) => !x.generic)" :key="m.id"><span><a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> (<span x-text="t(m.role)"></span>); </span></template></p>
     <div class="row">
       <button class="primary" @click="recheckFiles()" x-text="t('Check again')"></button>
     </div>
@@ -587,15 +716,8 @@
     </div>
 
     <section>
-      <h3 x-text="t('Theme and dock')"></h3>
-      <div class="field"><span x-text="t('Theme')"></span>
-        <div class="seg">
-          <template x-for="th in ['dark','gray','light']" :key="th">
-            <button :class="{ active: $store.ui.theme === th }" @click="$store.ui.theme = th" x-text="t(cap(th))"></button>
-          </template>
-        </div>
-      </div>
-      <div class="field"><span x-text="t('Dock')"></span>
+      <h3 x-text="t('Dock')"></h3>
+      <div class="field">
         <div class="seg">
           <button :class="{ active: $store.ui.dock === 'right' }" @click="$store.ui.dock = 'right'" x-text="t('Right')"></button>
           <button :class="{ active: $store.ui.dock === 'left' }" @click="$store.ui.dock = 'left'" x-text="t('Left')"></button>
@@ -609,34 +731,44 @@
       <h3 x-text="t('Engine and hardware')"></h3>
       <p class="dim" x-text="hwText()"></p>
       <p class="dim" x-show="buildText()" x-text="buildText()"></p>
+      <p class="dim" x-show="sdcppOffer() && $store.ui.offerLater">
+        <button class="link" @click="$store.ui.offerLater = false; $store.ui.settingsOpen = false" x-text="t('A faster engine for your NVIDIA card')"></button></p>
+      <p class="dim"><span x-text="pcTestText()"></span>
+        <button class="link" :disabled="$store.ui.running || !pcTestReady()" @click="$store.ui.settingsOpen = false; pcTest()" x-text="t('Check this PC')"></button></p>
       <div class="two">
         <label class="field"><span x-text="t('Backend')"></span>
-          <select x-model="$store.ui.backend">
+          <select :value="($store.ui.sdcpp && $store.ui.sdcpp.choice) || 'auto'" @change="setBackend($event.target.value)"
+            :disabled="!($store.ui.sdcpp && $store.ui.engine.server) || $store.ui.running">
             <option value="auto" x-text="t('Auto (recommended)')"></option>
-            <option value="cpu">CPU</option>
-            <option value="cuda" disabled>CUDA</option>
-            <option value="vulkan" disabled>Vulkan</option>
+            <template x-for="b in (($store.ui.sdcpp && $store.ui.sdcpp.available) || [])" :key="b">
+              <option :value="b" :selected="$store.ui.sdcpp.choice === b" x-text="BACKEND_NAMES[b] || b"></option>
+            </template>
           </select></label>
         <label class="field"><span x-text="t('CPU threads')"></span>
-          <input type="number" min="1" max="256" x-model.number="$store.ui.threads"></label>
+          <input type="number" min="1" :max="HW().threads" :value="$store.ui.threads || ''" :placeholder="t('Auto (recommended)') + ': ' + HW().threads"
+            @change="setThreads($event.target)" :disabled="!$store.ui.engine.server || $store.ui.running"></label>
       </div>
-      <label class="check"><input type="checkbox" x-model="$store.ui.vaeTiling"> <span x-text="t('VAE tiling (less memory, needed on 2 GB GPUs)')"></span></label>
-      <label class="check"><input type="checkbox" x-model="$store.ui.livePreview" :disabled="!!fam().noPreview"> <span x-text="t('Live preview while generating')"></span></label>
+      <label class="check"><input type="checkbox" :checked="$store.ui.vaeTiling" :disabled="$store.ui.vaeTilingFixed" @change="setTiling($event.target.checked)"> <span x-text="t('VAE tiling (less memory, needed on 2 GB GPUs)') + ($store.ui.vaeTilingFixed ? ' · ' + t('always on for this card: without it Vulkan fails') : '')"></span></label>
+      <label class="check"><input type="checkbox" x-model="$store.ui.livePreview"> <span x-text="t('Live preview while generating')"></span></label>
+      <label x-show="$store.ui.livePreview && ditPart().have"><span x-text="t('Preview decoder')"></span>
+        <select @change="setTae($event.target.value)">
+          <option value="" :selected="!taeOf()" x-text="t('Built in (rough, takes no time)')"></option>
+          <option value="vae" :selected="taeOf() === 'vae'" x-text="t('The VAE of the picture (exact, slower)')"></option>
+          <template x-for="f in inFolder('vae')" :key="f.file"><option :value="f.file" :selected="taeOf() === f.file" x-text="f.file"></option></template>
+        </select></label>
+      <label class="check" x-show="$store.ui.livePreview && taeFile()"><input type="checkbox" :checked="taeDecode()" @change="setTaeDecode($event.target.checked)">
+        <span x-text="t('Decode the finished picture with this file too (faster, lower quality)')"></span></label>
     </section>
 
     <section>
       <h3 x-text="t('Folders')"></h3>
-      <label class="field"><span x-text="t('Models')"></span><input type="text" x-model="$store.ui.dirModels"></label>
-      <label class="field"><span>LoRA</span><input type="text" x-model="$store.ui.dirLoras"></label>
       <label class="field"><span x-text="t('Also look in (one folder per line, e.g. ComfyUI or Fooocus models)')"></span>
-        <textarea rows="2" x-model="$store.ui.dirExtra" placeholder="D:\ComfyUI\models"></textarea></label>
-      <div class="two">
+        <textarea rows="2" :value="$store.ui.extraDirs.join('\n')" @change="setFolders($event.target)" placeholder="D:\ComfyUI\models"
+          :disabled="!$store.ui.engine.server || $store.ui.running"></textarea></label>
+      <div class="bad" x-show="$store.ui.foldersError" x-text="$store.ui.foldersError"></div>
         <label class="field"><span x-text="t('Save images to')"></span>
           <input type="text" readonly :value="$store.ui.outputDir || t('not saved: the engine is off')"
             :title="t('Set by output_dir in config.json; each day gets its own folder')"></label>
-        <label class="field"><span x-text="t('Format')"></span>
-          <select x-model="$store.ui.format"><option>png</option><option>jpeg</option><option>webp</option></select></label>
-      </div>
     </section>
 
     <section>
