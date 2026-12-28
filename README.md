@@ -63,8 +63,12 @@ Ready int8 and int4 models, and the times on all our PCs: [huggingface.co/Frugal
    Close all other programs first and leave the PC alone until it ends, otherwise the result will be wrong. It picks the
    model format, the picture size and the time estimates. You can repeat it in Settings.
 3. **The engine.** A processor-only PC and AMD / Intel cards need no download: the engine comes in `sdcpp/cpu/` and
-   `sdcpp/vulkan/`. With an NVIDIA card (GTX 9xx and newer), FrugalSDCPP offers to download our CUDA build of
-   stable-diffusion.cpp once (about 1 GB); every file is checked against its SHA-256.
+   `sdcpp/vulkan/`.
+
+   **NVIDIA card (GTX 9xx and newer) on Windows: press *Download* first.** The card "FrugalSDCPP needs its engine for this PC"
+   is at the top of the page at the first start. It downloads our CUDA build of stable-diffusion.cpp once (935 MB), checks
+   it against its SHA-256 and starts it by itself; until then no pictures are made. If you do not want the download, choose
+   **Settings → Backend → Vulkan**: that engine is already here, only slower.
 4. **The model.** Put a model, its text encoder and its VAE into the `models/…` folders and pick the model at the top
    right. The encoder and the VAE it needs are found by themselves; if one is missing, the program names it and links to its
    official page. You can pick others, and your choice is remembered for each model. The model list shows the folder as it
