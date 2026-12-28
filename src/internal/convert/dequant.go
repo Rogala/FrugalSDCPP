@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"frugalsdcpp/internal/convrot"
@@ -137,13 +138,94 @@ type Summary struct {
 	// Arch is the same for every file of one architecture, whatever its format or name: a hash of the linear
 	// layers' names (without the "model.diffusion_model." prefix). The UI finds renamed files of a model by it.
 	Arch string
+	// Sign tells apart what Arch cannot: "<Arch>-<width>" for transformers, where width is the most common length of
+	// the 1-D weights (norms), which no quantization changes (Qwen3 4B and 8B have the same layers); "v<hash>" of all
+	// names and shapes for VAEs, which are mostly convolutions. doc/model-rules/signs.py computes the same.
+	Sign string
+	// Some models share a sign. Shapes of the input or output layer tell FLUX.1 Fill and Canny / Depth from dev, and Mark,
+	// the first numbers of a VAE's last bias, tells FLUX.1's VAE from SD 3.5's and Qwen-Image's from Wan's: the same layers,
+	// other weights.
+	Shapes map[string][]int64
+	Mark   []float64
+}
+
+// extrasOf fills Shapes and Mark.
+func extrasOf(f *st.File, s *Summary) {
+	for _, name := range []string{"img_in.weight", "final_layer.adaln_proj.linear.weight"} {
+		for _, p := range layerPrefixes {
+			if t := f.ByName[p+name]; t != nil {
+				if s.Shapes == nil {
+					s.Shapes = map[string][]int64{}
+				}
+				s.Shapes[name] = t.Shape
+			}
+		}
+	}
+	if !strings.HasPrefix(s.Sign, "v") {
+		return
+	}
+	for _, name := range []string{"decoder.conv_out.bias", "decoder.head.2.bias"} {
+		t := f.ByName[name]
+		if t == nil {
+			continue
+		}
+		data, err := f.Read(t)
+		if err != nil {
+			return
+		}
+		v, err := st.ToFloat32(t.DType, data)
+		if err != nil || len(v) < 3 {
+			return
+		}
+		for _, x := range v[:3] {
+			s.Mark = append(s.Mark, float64(x))
+		}
+		return
+	}
+}
+
+// layerPrefixes stand before the layers' names in some files of a model and not in others.
+var layerPrefixes = []string{"", "model.diffusion_model.", "diffusion_model.", "net."}
+
+// SignOf returns the sign of f (see Summary.Sign).
+func SignOf(f *st.File) string {
+	var all []string
+	linear, conv, widths := 0, 0, map[int64]int{}
+	for _, t := range f.Tensors {
+		dims := make([]string, len(t.Shape))
+		for i, d := range t.Shape {
+			dims[i] = strconv.FormatInt(d, 10)
+		}
+		all = append(all, t.Name+" "+strings.Join(dims, ","))
+		weight := strings.HasSuffix(t.Name, ".weight")
+		switch {
+		case weight && len(t.Shape) == 1:
+			widths[t.Shape[0]]++
+		case weight && len(t.Shape) == 2:
+			linear++
+		case len(t.Shape) == 4 || len(t.Shape) == 5:
+			conv++
+		}
+	}
+	if conv > linear {
+		sort.Strings(all)
+		h := sha256.Sum256([]byte(strings.Join(all, "\n")))
+		return "v" + hex.EncodeToString(h[:5])
+	}
+	var width int64
+	for w, n := range widths {
+		if n > widths[width] || (n == widths[width] && w > width) {
+			width = w
+		}
+	}
+	return archOf(LinearModules(f)) + "-" + strconv.FormatInt(width, 10)
 }
 
 // archOf hashes the sorted layer names of mods.
 func archOf(mods []string) string {
 	names := make([]string, 0, len(mods))
 	for _, m := range mods {
-		for _, p := range []string{"model.diffusion_model.", "diffusion_model."} {
+		for _, p := range layerPrefixes {
 			m = strings.TrimPrefix(m, p)
 		}
 		names = append(names, m)
@@ -176,8 +258,12 @@ func Describe(path string) (Summary, error) {
 		}
 		bytes[format] += w.Size
 	}
-	s := Summary{Layers: len(mods), Arch: archOf(mods)}
+	s := Summary{Layers: len(mods), Arch: archOf(mods), Sign: SignOf(f)}
+	extrasOf(f, &s)
 	switch {
+	// int4 keeps a few layers in int8 (int8Only): 91 % of the weights are int4 in Anima, 97 % in FLUX 3; mixed has 48-67 %.
+	case bytes["w4a4"] > 0 && 2*bytes["w4a4"]*5 > (2*bytes["w4a4"]+bytes["int8"])*4:
+		s.Format = "int4"
 	case bytes["int8"] > 0 && bytes["w4a4"] > 0:
 		s.Format = "mixed"
 	case bytes["int8"] > 0:

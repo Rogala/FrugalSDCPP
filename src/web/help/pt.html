@@ -1,0 +1,306 @@
+<h2 id="start">A primeira imagem, passo a passo</h2>
+<ol>
+  <li><b>Consiga os arquivos.</b> Uma imagem precisa de três: o modelo que desenha, um text encoder que lê as suas palavras e um VAE que transforma o resultado em imagem. Pressione [[Where to get…]] no bloco [[Model]]: o programa diz os nomes dos arquivos e dá os links das páginas oficiais. Ele nunca baixa modelos sozinho.</li>
+  <li><b>Coloque-os nas suas pastas</b> dentro de <code>models</code> (veja o próximo capítulo) e pressione [[Rescan models]] no topo.</li>
+  <li><b>Escolha o modelo</b> na linha [[Diffusion model]]. O text encoder, o VAE, os passos e os outros ajustes são preenchidos sozinhos. Um ✓ verde ao lado de cada arquivo indica que ele está no lugar.</li>
+  <li><b>Teste o PC uma vez:</b> pressione [[Check this PC]]. Leva até 3 minutos e encontra o formato do modelo e o tamanho da imagem certos para o seu PC. Antes, feche os outros programas, senão o resultado sairá errado.</li>
+  <li><b>Escreva o que quer ver</b> e pressione [[Start]]. A primeira imagem demora mais, porque o modelo é lido do disco.</li>
+</ol>
+<p>A imagem é salva sozinha em <code>outputs</code>, em uma pasta para cada dia. [[Skip]] termina a imagem atual e passa para a próxima, [[Stop]] cancela tudo. Todo o trabalho é feito no seu PC; as suas palavras e imagens não são enviadas a lugar nenhum.</p>
+<p>Para começar: Z-Image Turbo para fotos e imagens, Anima Turbo para anime, FLUX.2 klein 4B para mudar as suas próprias fotos.</p>
+
+<h2 id="files">Arquivos de modelos e pastas</h2>
+<table>
+  <tr><th>Pasta em models</th><th>O que vai nela</th></tr>
+  <tr><td><code>diffusion_models</code></td><td>Os modelos que desenham e também SeedVR2 e RelayVSR, que ampliam.</td></tr>
+  <tr><td><code>text_encoders</code></td><td>Text encoders: Qwen, T5, CLIP e outros. Cada modelo precisa do seu.</td></tr>
+  <tr><td><code>vae</code></td><td>Arquivos VAE e os pequenos arquivos TAE para a prévia ao vivo.</td></tr>
+  <tr><td><code>loras</code></td><td>LoRAs: pequenos acréscimos que ensinam ao modelo um estilo, um personagem ou um jeito mais rápido de desenhar.</td></tr>
+  <tr><td><code>controlnet</code></td><td>Arquivos ControlNet para os modelos que precisam de um.</td></tr>
+  <tr><td><code>preprocessors</code></td><td>Arquivos pequenos que tiram de uma foto mapas de profundidade e de pose.</td></tr>
+  <tr><td><code>upscale_models</code></td><td>Arquivos ESRGAN e MoSR, que ampliam imagens.</td></tr>
+</table>
+<ul>
+  <li><b>Quais arquivos servem:</b> <code>.safetensors</code> nos formatos fp8, fp16, bf16, int8 e int4. <code>.pth</code> só é lido em <code>upscale_models</code>. Arquivos GGUF não são aceitos.</li>
+  <li><b>Pode usar subpastas.</b> As listas mostram as pastas como estão no disco, então organize os arquivos como quiser.</li>
+  <li><b>Os nomes não importam,</b> um modelo é reconhecido pelo que há dentro do arquivo. Só mantenha as palavras <code>turbo</code>, <code>edit</code> e <code>tile</code> se o nome oficial as tiver: por dentro, esses arquivos são iguais aos que não têm a palavra. Se o programa não tiver certeza, ele pergunta: [[Which model?]]</li>
+  <li><b>Modelos do ComfyUI</b> não precisam ser copiados: escreva a pasta deles em [[Settings]], [[Folders]].</li>
+  <li><b>Um modelo que o programa não conhece</b> também pode funcionar, se o stable-diffusion.cpp souber lê-lo. Escolha você mesmo o encoder e o VAE e defina os passos e o CFG que o autor recomenda.</li>
+  <li><b>As licenças são diferentes.</b> Alguns modelos não podem ser usados em trabalho pago. Leia a licença na página do modelo.</li>
+</ul>
+
+<h2 id="window">O que há na janela</h2>
+<ul>
+  <li><b>A linha do topo</b> é o único lugar das mensagens. Vermelho: algo não funciona. Amarelo: funciona, mas leve em conta. Azul: o programa está ocupado. Verde: pronto. Clique na linha para ler as mensagens inteiras.</li>
+  <li><b>O campo grande</b> mostra a imagem. Clique nela para vê-la na janela inteira. O botão direito do mouse abre um menu: abrir grande, copiar, salvar uma cópia, ampliar.</li>
+  <li><b>A faixa abaixo</b> tem as últimas imagens. Passe o mouse sobre uma para ver os botões: [[To input]] a envia para o modo que muda imagens, [[Reuse]] traz de volta o prompt e o seed, [[Enlarge]] a abre em [[Upscale]].</li>
+  <li><b>[[Gallery]]</b> abre todas as imagens salvas. Os números no botão são as imagens feitas hoje, neste mês e neste ano.</li>
+  <li><b>O painel ao lado</b> tem três partes: os modos no topo, depois o modelo, depois as abas do modo. [[Basics]] tem o tamanho, o número de imagens e o seed; [[Styles]] tem estilos prontos.</li>
+  <li><b>Os três botões pequenos</b> do painel o levam para o outro lado, o abrem em uma janela separada (prático com duas telas) ou o recolhem.</li>
+  <li><b>A linha sob o prompt</b> mostra o processador, a memória, a placa de vídeo e o motor que faz as imagens.</li>
+</ul>
+
+<h2 id="modes">Os modos: o que cada um faz</h2>
+<p>Você só vê os modos que o modelo escolhido tem. Se faltar um, escolha outro modelo.</p>
+<h3>[[Image/Video]]</h3>
+<p>Com um modelo de imagens faz uma nova imagem a partir de palavras; com um modelo de vídeos faz um vídeo. A forma e o tamanho são escolhidos na aba [[Basics]].</p>
+<h3>[[IMG2IMG]]</h3>
+<p>Redesenha uma imagem inteira pela sua descrição. Descreva a imagem que quer obter, não a mudança. [[Strength]] decide quanto sobra do original:</p>
+<table>
+  <tr><th>Força</th><th>O que você obtém</th></tr>
+  <tr><td>0.1–0.6</td><td>quase a mesma imagem, mudanças pequenas</td></tr>
+  <tr><td>0.75–0.8</td><td>a mesma composição com conteúdo novo; um bom começo</td></tr>
+  <tr><td>0.9–1</td><td>quase uma nova imagem</td></tr>
+</table>
+<p>Estes números são de um modelo Turbo; outros podem precisar de um pouco menos.</p>
+<h3>[[Edit]]</h3>
+<p>Muda uma imagem por uma instrução e mantém o resto. Escreva o que fazer: <i>deixe o dia ensolarado</i>, <i>troque o gato por um cachorro</i>, <i>remova o texto da parede</i>. Mude uma ou duas coisas de cada vez: é mais exato que uma lista longa. O modelo desenha a imagem inteira de novo, então detalhes minúsculos podem mudar.</p>
+<h3>[[Inpaint]]</h3>
+<p>Redesenha só a parte que você pinta. Pinte um pouco além do objeto e descreva a imagem inteira como deve ficar, já com a parte nova. [[Denoise]] começa em 0.8: menos mantém mais do antigo, 1 desenha do zero. [[Invert]] troca a área pintada pela livre: pinte uma pessoa, inverta, e o fundo é redesenhado. [[Full screen]] abre um editor grande para trabalho preciso.</p>
+<h3>[[Outpaint]]</h3>
+<p>Desenha além das bordas. Marque os lados e ajuste [[Extend by]], de 64 a 512 pixels. A moldura tracejada é o original. Descreva a imagem inteira, com o que deve aparecer nas bordas. Vários passos pequenos dão um resultado melhor que um grande.</p>
+<h3>[[ControlNet]]</h3>
+<p>Pega os contornos, a pose ou a profundidade de uma imagem e desenha uma nova a partir deles. Tem um capítulo próprio mais abaixo.</p>
+<h3>[[Upscale]]</h3>
+<p>Amplia uma imagem ou um vídeo. Também tem capítulos próprios.</p>
+
+<h2 id="prompt">Como escrever um prompt</h2>
+<p>Escreva frases inteiras, como se descrevesse uma foto a alguém que não pode vê-la. O inglês é o mais seguro: todos os modelos o aprenderam, e só alguns conhecem bem outros idiomas.</p>
+<ul>
+  <li><b>Diga as coisas nesta ordem:</b> que tipo de imagem é, quem ou o que está nela, o que fazem, onde, a luz, o clima.</li>
+  <li><b>Ruim:</b> <i>cat, beautiful, 4k, masterpiece</i>.</li>
+  <li><b>Bom:</b> <i>A photo of a ginger cat asleep on a wooden windowsill. Morning sun from the left, a rainy street outside, soft shadows.</i></li>
+  <li><b>Texto na imagem</b> vai entre aspas: <i>a shop sign that says "BAKERY"</i>. Palavras curtas saem melhor, e nem todo modelo sabe escrever.</li>
+  <li><b>Modelos de anime</b> como o Anima também entendem listas de tags curtas: <i>1girl, silver hair, school uniform, cherry blossoms</i>.</li>
+  <li><b>Diga o que deve aparecer,</b> não o que não deve: <i>uma rua vazia</i> funciona melhor que <i>uma rua sem pessoas</i>.</li>
+</ul>
+<p>[[Negative prompt]] lista o que evitar. Só funciona com CFG acima de 1, por isso nos modelos Turbo o campo fica desligado.</p>
+<p>[[Styles]] acrescenta palavras prontas para um visual: fotografia, pintura, desenho e outros. Você pode escolher vários. [[Final prompt]] mostra o texto exato que o modelo recebe.</p>
+
+<h2 id="size">Tamanho, número de imagens e seed</h2>
+<ul>
+  <li>[[Shape]] é a proporção dos lados, de 1:1 a 21:9. O botão ao lado deixa a imagem na vertical.</li>
+  <li>[[Size]] é o quanto a imagem é grande: 1024 significa tantos pixels quanto em 1024×1024, seja qual for a forma. Abaixo você pode digitar a largura e a altura exatas; elas são arredondadas para o que o modelo sabe desenhar.</li>
+  <li><b>O tempo cresce com a área:</b> 1024 tem quatro vezes mais pixels que 512 e leva umas quatro a cinco vezes mais tempo. Experimente as ideias em 512 ou 768 e depois faça grande a melhor.</li>
+  <li><b>Em [[IMG2IMG]] e [[Edit]]</b> a forma vem da sua imagem. Uma foto grande é reduzida sozinha ao tamanho escolhido abaixo dela.</li>
+  <li>[[Images]] é quantas fazer em seguida, até 32. Cada uma tem o seu próprio seed.</li>
+</ul>
+<p>[[Seed]] é o número do qual a imagem cresce. O mesmo seed com o mesmo prompt, modelo e ajustes dá a mesma imagem. A lista ao lado diz o que acontece com o número depois de cada imagem:</p>
+<table>
+  <tr><th>Opção</th><th>Quando ajuda</th></tr>
+  <tr><td>[[random]]</td><td>Cada imagem é diferente. Para procurar uma ideia.</td></tr>
+  <tr><td>[[fixed]]</td><td>O número fica. Mude uma palavra ou um ajuste e veja exatamente o que ele faz.</td></tr>
+  <tr><td>+1, −1</td><td>O número seguinte ou o anterior. Para percorrer variantes em ordem.</td></tr>
+</table>
+
+<h2 id="pictures">Várias imagens de uma vez</h2>
+<p>[[IMG2IMG]] e [[Edit]] têm tantas células quantas imagens o modelo escolhido aceita: 1, 2 ou 4. Uma sempre basta, as outras podem ficar vazias.</p>
+<ul>
+  <li><b>Chame-as pelo número:</b> <i>vista a pessoa da imagem 1 com o casaco da imagem 2</i>, <i>ponha o abajur da imagem 3 na mesa da imagem 1</i>.</li>
+  <li><b>Em [[Edit]]</b> todas as imagens são material para a nova. O resultado tem a forma da imagem 1.</li>
+  <li><b>Em [[IMG2IMG]]</b> a imagem 1 é redesenhada, as outras são amostras para o modelo olhar.</li>
+  <li><b>Cada imagem a mais</b> leva mais tempo e memória. Se faltar memória, escolha um [[Size]] menor ou menos imagens.</li>
+</ul>
+
+<h2 id="controlnet">ControlNet: uma imagem como guia</h2>
+<ol>
+  <li>Solte qualquer imagem no campo.</li>
+  <li>Escolha o que tirar dela. O programa faz um mapa, por exemplo os contornos, e o mostra antes de começar.</li>
+  <li>Descreva a nova imagem e pressione [[Start]].</li>
+</ol>
+<table>
+  <tr><th>Tipo</th><th>O que mantém e para que serve</th></tr>
+  <tr><td>Canny</td><td>Contornos nítidos. Para objetos, logotipos e prédios, quando a forma precisa coincidir.</td></tr>
+  <tr><td>Soft edge</td><td>Contornos suaves. Para retratos, animais e natureza; deixa mais liberdade ao modelo.</td></tr>
+  <tr><td>Lineart</td><td>Linhas limpas. Para colorir um desenho.</td></tr>
+  <tr><td>Scribble</td><td>Linhas grosseiras. Para transformar um esboço rápido em imagem.</td></tr>
+  <tr><td>MLSD</td><td>Só linhas retas. Para cômodos e casas.</td></tr>
+  <tr><td>Depth</td><td>O que está perto e o que está longe. Para o mesmo espaço com outras coisas nele.</td></tr>
+  <tr><td>Pose</td><td>A pose das pessoas, sem as roupas, o rosto ou o fundo.</td></tr>
+  <tr><td>Gray</td><td>Luz e sombra. Para novas cores, também em fotos antigas em preto e branco.</td></tr>
+  <tr><td>Tile</td><td>A imagem inteira. Para dar mais detalhe a uma borrada.</td></tr>
+</table>
+<ul>
+  <li>[[Strength]] começa em cerca de 0.7. Se o mapa não for seguido, aumente; se a imagem parecer dura ou suja, diminua.</li>
+  <li><b>Marque [[This picture is a ready map]]</b> se você já tem um mapa, por exemplo uma imagem preta com linhas brancas.</li>
+  <li><b>Só aparecem os tipos que funcionam com o seu modelo.</b> Alguns modelos precisam de um arquivo em <code>models/controlnet</code>, outros seguem um mapa sem ele.</li>
+  <li><b>Depth e Pose</b> precisam de pequenos arquivos extras em <code>models/preprocessors</code>. A aba traz os links.</li>
+</ul>
+
+<h2 id="upscale">Ampliar uma imagem</h2>
+<p>Pressione [[Enlarge]] em uma imagem pronta ou solte a sua na aba [[Upscale]]. Escolha o arquivo que amplia, depois ×2 ou ×4, e pressione [[Start]]. Mova a linha no resultado para comparar antes e depois. O lado maior do resultado pode ter até 4096 pixels.</p>
+<table>
+  <tr><th>Modelo</th><th>Quando usar</th></tr>
+  <tr><td>RealESRGAN x4plus</td><td>Fotos, também ruins. Rápido, vem com o programa.</td></tr>
+  <tr><td>RealESRGAN anime 6B</td><td>Desenhos e anime. Rápido, vem com o programa.</td></tr>
+  <tr><td>4xNomos2 MoSR</td><td>Fotos limpas e boas. Rápido, vem com o programa.</td></tr>
+  <tr><td>SeedVR2</td><td>Redesenha os pequenos detalhes: cabelo, pele, tecido. Bem mais lento e precisa de mais memória.</td></tr>
+  <tr><td>RelayVSR</td><td>Redesenha os detalhes, só ×2. É o dos vídeos.</td></tr>
+</table>
+<p>SeedVR2 e RelayVSR precisam de um VAE próprio em <code>models/vae</code>; ele é escolhido sozinho. Os detalhes que eles acrescentam são inventados, então um rosto pequeno pode mudar um pouco.</p>
+
+<h2 id="makevideo">Criar um vídeo</h2>
+<p>Escolha um modelo que faça vídeos, LTX-2.3 ou Wan 2.2 5B, e a aba [[Image/Video]] passa para vídeo. O LTX-2.3 precisa de cinco arquivos: o modelo, o codificador de texto Gemma 3 12B e a text projection em <code>text_encoders</code>, o VAE de vídeo e o VAE de áudio em <code>vae</code>. O Wan 2.2 5B é para PCs com menos memória: a qualidade é menor e ele precisa de três: o modelo, o codificador de texto UMT5-XXL e o VAE do Wan 2.2. Com a sua LoRA Turbo em <code>loras</code> ele faz um vídeo em 4 passos em vez de 30; não tem última imagem, som nem upscaler. O FFmpeg é necessário para os dois. O programa coloca sozinho os arquivos adequados; no bloco [[Model]] você pode escolher cada um deles, inclusive o upscaler.</p>
+<ol>
+  <li><b>Descreva a cena</b> em inglês: o que se vê, quem se move e como, o que a câmera faz, que sons se ouvem.</li>
+  <li><b>Adicione imagens se quiser.</b> Com [[First picture]] o vídeo começa, com [[Last picture]] ele termina. As duas podem ficar vazias: então o vídeo é feito só a partir do texto.</li>
+  <li>Escolha [[Length]], [[Shape]] e [[Size]].</li>
+  <li>Pressione [[Start]]. O MP4 pronto é salvo em <code>outputs</code> e abre na janela.</li>
+</ol>
+<ul>
+  <li><b>Comece pequeno:</b> 1–2 segundos e o menor tamanho. Depois do primeiro vídeo, o programa sabe quanto o próximo vai demorar.</li>
+  <li><b>O tempo e a memória crescem</b> com a duração e com o tamanho. Se faltar memória, diminua um dos dois.</li>
+  <li><b>Vídeos nítidos de 720p ou mais:</b> deixe [[Upscaler]] ligado. O modelo cria um vídeo mais pequeno, amplia-o ele próprio e termina-o. ×2 é mais rápido; ×1.5 parte de um vídeo maior e demora cerca de um terço mais. Os ficheiros vão para <code>models/latent_upscale_models</code>; se faltarem, [[Where to get…]] mostra a página.</li>
+  <li><b>VAE</b> (Wan 2.2 5B): com [[Fast]] e um pequeno arquivo extra o vídeo fica pronto várias vezes mais cedo; [[Exact]] é mais nítido quando o vídeo começa com uma imagem.</li>
+  <li>[[Sound]]: o modelo cria o som junto com a imagem. Desligue para salvar um vídeo mudo.</li>
+  <li><b>Pode fechar a página:</b> o vídeo é feito e salvo do mesmo jeito. Só o programa precisa continuar aberto.</li>
+  <li><b>Um vídeo pequeno pode ser ampliado</b> depois: [[Upscale]], aba [[Video]].</li>
+</ul>
+
+<h2 id="video">Trabalhar com um vídeo</h2>
+<p>A aba [[Video]] em [[Upscale]] amplia um vídeo ou só o corta. Ela precisa do FFmpeg, um programa gratuito: o FrugalSDCPP o encontra no PC ou oferece baixá-lo.</p>
+<ol>
+  <li>Solte um vídeo no campo e clique nele para reproduzir.</li>
+  <li><b>Escolha o trecho:</b> arraste as duas alças, digite o tempo em [[From]] e [[To]], ou pressione [[From here]] e [[To here]] no momento certo durante a reprodução.</li>
+  <li><b>Escolha o modelo.</b> RelayVSR amplia. Com [[No model]] só mudam o trecho, a velocidade, os quadros e o som, e isso leva segundos.</li>
+  <li>Pressione [[Start]]. O MP4 pronto é salvo em <code>outputs</code>.</li>
+</ol>
+<ul>
+  <li><b>Experimente dois segundos primeiro.</b> No início o vídeo inteiro está escolhido, e sem uma placa de vídeo forte isso pode levar horas. Depois dos primeiros 16 quadros o programa mostra quanto falta.</li>
+  <li>[[Size]]: ×1 mantém o tamanho e limpa um vídeo borrado ou muito comprimido, ×1.5 / ×2 amplia. O lado maior do resultado pode ter até 1920 pixels.</li>
+  <li>[[Speed]]: ×0.5 é câmera lenta, ×2 é duas vezes mais rápido.</li>
+  <li><b>FPS</b> é o número de quadros por segundo. Com mais quadros o movimento fica mais suave; os que faltam são desenhados a partir dos vizinhos, então um movimento rápido pode borrar.</li>
+  <li>[[Sound]] pode ser mantido ou removido. [[Sound as a file]] o salva à parte em MP3, M4A, WAV ou FLAC.</li>
+  <li>[[Stop]] mantém a parte pronta.</li>
+</ul>
+
+<h2 id="model">Passos, CFG, Sampler e LoRA</h2>
+<p>Estes ajustes são preenchidos para cada modelo conforme o conselho do autor e os nossos testes. Na dúvida, deixe como estão. O que você mudar fica lembrado para esse modelo.</p>
+<ul>
+  <li>[[Speed]]: [[Fast]] é o menor número de passos que ainda dá uma boa imagem, [[Normal]] é o melhor número.</li>
+  <li>[[Steps]] é quantas vezes o modelo melhora a imagem. O dobro de passos é o dobro do tempo. Modelos Turbo precisam de 4–8, modelos completos de 20–50. Mais que o recomendado raramente ajuda.</li>
+  <li><b>CFG</b> é o quanto o modelo segue o prompt à risca. Modelos Turbo precisam de exatamente 1. Modelos completos usam cerca de 3–5: menor é mais livre, alto demais dá cores duras. Acima de 1, cada passo leva o dobro do tempo.</li>
+  <li><b>Sampler</b> é o jeito de calcular os passos. <code>euler</code> serve para todos os modelos. Outros mudam pequenos detalhes e podem não combinar com o modelo.</li>
+  <li><b>Scheduler</b> decide como o trabalho se divide entre os passos. Um errado pode deixar pontos ou ruído: nesse caso, volte ao que estava definido.</li>
+</ul>
+<h3>LoRA</h3>
+<ul>
+  <li><b>Até três de uma vez,</b> cada uma com uma chave e um [[Weight]]. Comece com 1; se o efeito for forte demais ou estragar a imagem, tente 0.6–0.8.</li>
+  <li><b>Uma LoRA precisa ser feita para o mesmo modelo.</b> A de outro modelo não faz nada ou estraga a imagem.</li>
+  <li><b>Palavras de ativação:</b> muitas LoRAs só funcionam quando o prompt tem uma palavra especial. Ela está na página da LoRA.</li>
+  <li><b>LoRAs de velocidade</b> deixam um modelo lento desenhar em 4–8 passos. Se [[Fast]] ou [[Normal]] precisar de uma e ela estiver na pasta, ela é ligada sozinha.</li>
+</ul>
+
+<h2 id="speed">Como ficar mais rápido</h2>
+<p>O tempo sob os ajustes é uma estimativa para uma imagem. Ela fica exata depois das primeiras imagens no seu PC. Se houver um jeito mais rápido, aparece ao lado um link [[Faster]].</p>
+<ol>
+  <li><b>Use um tamanho menor.</b> É o que mais ajuda: 768 em vez de 1024 é quase duas vezes mais rápido.</li>
+  <li><b>Use um modelo Turbo.</b> Ele precisa de 4–8 passos em vez de 20–50.</li>
+  <li><b>Use um formato menor,</b> int4 ou mixed, se o modelo não couber na memória da placa de vídeo.</li>
+  <li><b>Com uma placa NVIDIA,</b> aceite o motor CUDA quando o programa o oferecer (cerca de 1 GB, uma só vez). Na nossa GT 1030 uma imagem levou 109 segundos em vez de 153.</li>
+  <li><b>Feche as abas do navegador e os programas</b> de que não precisa: memória livre é muito importante. Ligue o carregador do notebook.</li>
+</ol>
+<p>Um modelo maior que a memória da placa também funciona: o resto fica na memória do PC, só que mais devagar. Como referência, em 512×512 com Z-Image Turbo int4, só o processador i3-12100 leva cerca de 2 minutos.</p>
+
+<h2 id="quant">Quantização: um modelo menor</h2>
+<p>Um modelo oficial costuma ser grande demais para um PC de casa. [[Quantization]] faz uma cópia menor que precisa de menos memória. O original fica como está, e só é preciso fazer isso uma vez.</p>
+<table>
+  <tr><th>Formato</th><th>Quando usar</th></tr>
+  <tr><td>int8</td><td>Metade do tamanho, quase a mesma imagem. A primeira escolha se couber na memória.</td></tr>
+  <tr><td>mixed</td><td>Um terço do tamanho, qualidade próxima de int8. Quando int8 é um pouco grande demais.</td></tr>
+  <tr><td>int4</td><td>Um quarto do tamanho, alguns pequenos detalhes se perdem. Para pouca memória; em uma placa de 2–4 GB costuma ser o mais rápido.</td></tr>
+</table>
+<p>Por exemplo, Z-Image Turbo ocupa 12.3 GB em bf16, 6.2 em int8, 4.2 em mixed e 3.1 em int4.</p>
+<ol>
+  <li>Pressione [[Quantization]] no topo e escolha o arquivo oficial (bf16, fp16 ou fp8). [[Choose a file from another folder…]] abre qualquer outro disco; nada é copiado.</li>
+  <li>Escolha o formato. O tamanho do novo arquivo está escrito em cada botão.</li>
+  <li>Pressione [[Start]]. O novo arquivo é salvo em <code>models</code> e aparece nas listas.</li>
+</ol>
+<ul>
+  <li><b>Text encoders também podem ser reduzidos,</b> e muitas vezes são maiores que o próprio modelo. Para eles, int8 é a escolha mais segura.</li>
+  <li><b>Um arquivo já reduzido não pode ser reduzido de novo.</b> Comece sempre pelo oficial.</li>
+  <li><b>A aba [[Compare]]</b> mostra o quanto o novo arquivo é próximo do original. Dá para passar sem ela.</li>
+  <li><b>[[Expert options]]</b> é para quem faz modelos. Deixe como está.</li>
+</ul>
+
+<h2 id="gallery">Galeria e imagens salvas</h2>
+<ul>
+  <li><b>[[Gallery]]</b> mostra todas as imagens e vídeos por ano, mês e dia.</li>
+  <li><b>Abra uma imagem</b> para ver o prompt, o modelo, o seed e os outros ajustes.</li>
+  <li>[[Use these settings]] os coloca de volta nos campos, para repetir a imagem ou mudá-la um pouco.</li>
+  <li>[[To input]] pega a imagem para mudar, [[Save a copy]] a salva onde você escolher.</li>
+  <li><b>No disco</b> as imagens ficam em <code>outputs</code>, uma pasta para cada dia. O prompt e os ajustes ficam escritos dentro do arquivo PNG: lembre-se disso ao enviá-lo a alguém.</li>
+  <li><b>Aqui não se pode excluir nada,</b> então nada se perde por acidente. Exclua os arquivos na própria pasta.</li>
+</ul>
+
+<h2 id="settings">As configurações, uma a uma</h2>
+<ul>
+  <li>[[Test of this PC]]: repita depois de trocar a placa de vídeo ou aumentar a memória.</li>
+  <li>[[Backend]]: o que faz as imagens. CUDA é para placas NVIDIA, Vulkan para qualquer placa, CPU é só o processador. [[Auto (recommended)]] escolhe o melhor que funciona.</li>
+  <li>[[CPU threads]]: deixe vazio. Um número menor deixa potência para outros programas, mas as imagens demoram mais.</li>
+  <li><b>VAE tiling</b> faz o último passo em partes. Precisa de menos memória e é um pouco mais lento. Ligue se o programa falhar bem no fim de uma imagem.</li>
+  <li>[[Live preview while generating]] mostra a imagem enquanto ela é feita. [[Preview decoder]]: o embutido é grosseiro e não leva tempo, um arquivo TAE é mais nítido, o VAE é exato mas lento.</li>
+  <li>[[Dock]]: onde fica o painel.</li>
+  <li>[[Folders]]: mais lugares para procurar modelos, um por linha, por exemplo <code>D:\ComfyUI\models</code>. Nada é copiado ou mudado lá.</li>
+  <li>[[Language]]: o idioma da interface. A ajuda tem os seus próprios botões no topo. O tema e o tamanho do texto ficam na barra do topo.</li>
+</ul>
+
+<h2 id="docker">Outro PC, um celular, Docker</h2>
+<h3>De outro aparelho em casa</h3>
+<ol>
+  <li>Inicie o programa com <code>ui -addr 0.0.0.0:7650</code> depois do nome dele.</li>
+  <li>No outro aparelho, abra <code>http://ENDEREÇO-DO-PC:7650</code>. Todo o trabalho continua sendo feito no PC.</li>
+</ol>
+<p><b>Não há senha.</b> Qualquer pessoa na rede pode fazer imagens e ver a galeria, então nunca abra esse endereço para a internet. Para copiar uma imagem no outro aparelho, use o menu do navegador dele.</p>
+<h3>Docker</h3>
+<ul>
+  <li><b>A pasta é a mesma:</b> coloque os modelos na pasta <code>models</code> do seu PC, as imagens aparecem em <code>outputs</code>.</li>
+  <li><b>O programa só vê as pastas que recebe.</b> Para usar modelos de outro lugar, acrescente <code>-v /caminho/dos/modelos:/more</code> ao <code>docker run</code> e escreva <code>/more</code> em [[Settings]], [[Folders]].</li>
+  <li><b>Uma placa NVIDIA</b> precisa de <code>--runtime nvidia --gpus all</code>, uma AMD de <code>--device /dev/dri</code>. Sem isso, quem trabalha é o processador. Os comandos completos estão em <code>README.md</code>.</li>
+</ul>
+
+<h2 id="problems">Se algo der errado</h2>
+<table>
+  <tr><th>O que acontece</th><th>O que fazer</th></tr>
+  <tr><td>O modelo não está na lista</td><td>Verifique se o arquivo é <code>.safetensors</code>, se foi baixado até o fim e se está em <code>models/diffusion_models</code>. Depois pressione [[Rescan models]].</td></tr>
+  <tr><td>✗ ao lado de um arquivo</td><td>O arquivo não está na pasta. Pressione [[Where to get…]].</td></tr>
+  <tr><td>[[Convert this file to int8 first]]</td><td>O motor não sabe ler esse tipo de arquivo. Abra [[Quantization]], faça dele um arquivo int8, e ele será escolhido sozinho.</td></tr>
+  <tr><td>Pouca memória</td><td>Feche outros programas, escolha um tamanho menor, depois um modelo int4 e um text encoder int8.</td></tr>
+  <tr><td>Falha bem no fim</td><td>Falta memória para o VAE. Ligue VAE tiling em [[Settings]] ou escolha um tamanho menor.</td></tr>
+  <tr><td>A placa de vídeo falha</td><td>Aceite fazer a imagem no processador: mais lento, mas funciona em qualquer PC. Depois atualize o driver da placa.</td></tr>
+  <tr><td>A placa não é usada</td><td>Atualize o driver dela. Em [[Settings]], ponha [[Backend]] em [[Auto (recommended)]].</td></tr>
+  <tr><td>A imagem é ruído ou uma cor só</td><td>O encoder, o VAE ou uma LoRA é de outro modelo. Desligue as LoRAs e escolha o modelo de novo.</td></tr>
+  <tr><td>Cores duras, sujeira</td><td>Volte o CFG: 1 para modelos Turbo. Diminua o peso da LoRA ou a força do ControlNet.</td></tr>
+  <tr><td>Borrada, poucos detalhes</td><td>Escolha [[Normal]] em vez de [[Fast]] e o tamanho 1024.</td></tr>
+  <tr><td>Dedos a mais, rostos estranhos</td><td>Tente outro seed ou corrija o lugar com [[Inpaint]].</td></tr>
+  <tr><td>O modelo ignora as palavras</td><td>Escreva mais curto e em inglês, com o principal primeiro.</td></tr>
+  <tr><td>A página não responde</td><td>O programa foi fechado. Inicie o FrugalSDCPP de novo: a página se conecta sozinha.</td></tr>
+  <tr><td>Nada ajuda</td><td>Pressione [[Report a problem]] sob o prompt. Você vê o texto inteiro antes de enviar. O registro do motor é <code>logs/sd-server.log</code>.</td></tr>
+</table>
+
+<h2 id="keys">Teclado</h2>
+<table>
+  <tr><th>Teclas</th><th>O que fazem</th></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>começar, quando você está no prompt</td></tr>
+  <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>as imagens vizinhas, quando uma está aberta em tamanho grande</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>fechar a imagem grande, uma janela, a ajuda ou as configurações</td></tr>
+  <tr><td><kbd>B</kbd> / <kbd>E</kbd></td><td>pincel e borracha no editor de máscara em tela cheia</td></tr>
+  <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>um pincel menor e maior ali</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>desfazer o último traço ali</td></tr>
+</table>
+
+<h2 id="words">Pequeno dicionário</h2>
+<table>
+  <tr><th>Palavra</th><th>O que significa</th></tr>
+  <tr><td>Prompt</td><td>A sua descrição da imagem.</td></tr>
+  <tr><td>Diffusion model</td><td>O arquivo principal: desenha a imagem a partir de ruído, passo a passo.</td></tr>
+  <tr><td>Text encoder</td><td>Transforma as suas palavras em números que o modelo entende.</td></tr>
+  <tr><td>VAE</td><td>Transforma o trabalho do modelo em uma imagem visível, e vice-versa.</td></tr>
+  <tr><td>TAE</td><td>Um VAE minúsculo: rápido e menos exato, para a prévia.</td></tr>
+  <tr><td>Turbo, distilled</td><td>Um modelo que aprendeu a desenhar em poucos passos. Rápido, mas as imagens variam menos.</td></tr>
+  <tr><td>LoRA</td><td>Um arquivo pequeno que dá ao modelo um estilo, um personagem ou velocidade.</td></tr>
+  <tr><td>bf16, fp16, fp8</td><td>Formatos dos arquivos oficiais: grandes e exatos, fp8 tem metade do tamanho.</td></tr>
+  <tr><td>int8, mixed, int4</td><td>Formatos reduzidos que este programa faz.</td></tr>
+  <tr><td>RAM, VRAM</td><td>A memória do PC e a memória da placa de vídeo.</td></tr>
+  <tr><td>CUDA, Vulkan</td><td>Dois jeitos de calcular em uma placa de vídeo: CUDA só para NVIDIA, Vulkan para qualquer uma.</td></tr>
+</table>

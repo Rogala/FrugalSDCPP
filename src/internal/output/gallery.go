@@ -18,7 +18,7 @@ import (
 )
 
 // The gallery: the pictures already in the output folder, for people who open the program from another PC and cannot
-// reach that folder (user, 2026-12-24). It only reads, and only .png files in the folder and its day folders.
+// reach that folder (user, 2026-12-24). It only reads, and only .png and .mp4 files in the folder and its day folders.
 
 // Picture is one saved picture.
 type Picture struct {
@@ -38,8 +38,11 @@ type Day struct {
 }
 
 func isPicture(e os.DirEntry) bool {
-	return e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".png")
+	return e.Type().IsRegular() && (strings.EqualFold(filepath.Ext(e.Name()), ".png") || IsVideo(e.Name()))
 }
+
+// IsVideo: the file is an enlarged video (SaveVideo).
+func IsVideo(name string) bool { return strings.EqualFold(path.Ext(name), ".mp4") }
 
 // Days returns the folders with pictures, the newest day first. It only counts the files, so years of them are quick.
 func (s *Saver) Days() []Day {
@@ -115,7 +118,7 @@ func (s *Saver) List(day string, offset, limit int) ([]Picture, int) {
 
 // Open opens a picture by the name List gave. Nothing outside the output folder can be opened, also not by a link.
 func (s *Saver) Open(name string) (*os.File, error) {
-	if !filepath.IsLocal(filepath.FromSlash(name)) || !strings.EqualFold(path.Ext(name), ".png") {
+	if !filepath.IsLocal(filepath.FromSlash(name)) || !strings.EqualFold(path.Ext(name), ".png") && !IsVideo(name) {
 		return nil, os.ErrNotExist
 	}
 	root, err := os.OpenRoot(s.Dir)
@@ -178,7 +181,9 @@ func readHead(r io.ReadSeeker) (w, h int, params string) {
 			}
 			rest = parts[2]
 		}
-		params = string(rest)
+		if params == "" { // ours stands first; a raw picture of the engine saved through the API has its own after it
+			params = string(rest)
+		}
 	}
 }
 

@@ -30,6 +30,12 @@ language are very welcome.
 4. Add `{ "code": "<code>", "name": "<own name>" }` to `index.json`; this list is the language menu in Settings.
 5. Send a pull request.
 
+## The help
+
+The help is one file per language too: `../help/<code>.html`. Change the text between the tags and keep the tags. A name in
+double brackets, such as `[[Start]]`, is a button: leave it in English, the program puts in the name the person sees on the screen.
+A new language needs its own help file: copy `en.html` and translate it.
+
 ## Check
 
 `go test ./web/` (in `release/src/`) checks every file: valid JSON, listed in `index.json`, no keys that are missing from

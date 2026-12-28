@@ -20,6 +20,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"frugalsdcpp/internal/console"
+	"frugalsdcpp/internal/hardware"
 )
 
 // Config is the "engine" part of config.json. Relative paths are resolved against the config file's folder.
@@ -46,9 +49,13 @@ type Config struct {
 	// ExtraDirs are more models folders to search, e.g. ["D:/ComfyUI/models"].
 	ExtraDirs []string `json:"extra_model_dirs"`
 
-	Dirs    Dirs   `json:"-"` // where files are looked up; fixed at the start, as the paths above change with each switch
-	Build   string `json:"-"` // "auto" or a build name when sd_server is not a path; the caller sets Server
-	Offload bool   `json:"-"` // --offload-to-cpu, set for cards with little memory
+	Dirs      Dirs   `json:"-"` // where files are looked up; fixed at the start, as the paths above change with each switch
+	Build     string `json:"-"` // "auto" or a build name when sd_server is not a path; the caller sets Server
+	Bare      bool   `json:"-"` // Files.Bare and ModelArgs, set with a switch of the files
+	ModelArgs string `json:"-"`
+	Extra     Extra  `json:"-"` // full paths of Files.Extra
+	Offload   bool   `json:"-"` // --offload-to-cpu, set for cards with little memory
+	TextOnCPU bool   `json:"-"` // --backend te=cpu, set for hardware.GPU.Small: its driver crashes on the int8 text encoder
 }
 
 // IsBuildName tells whether sd_server names a build instead of a file.
@@ -213,6 +220,16 @@ type State struct {
 	Device   Device `json:"device"`     // what sd-server computes on; known once it is ready
 }
 
+// Extra are the files only a few models need besides the usual ones.
+type Extra struct {
+	Tokenizer  string `json:"tokenizer,omitempty"`  // --tokenizer: tokenizer.json of the text encoder (Lens, MOSS, Ming, LLaDA)
+	Connectors string `json:"connectors,omitempty"` // --embeddings-connectors (LLaDA)
+	Uncond     string `json:"uncond,omitempty"`     // --uncond-diffusion-model: the second model that CFG uses (Ideogram 4)
+	AudioVAE   string `json:"audio_vae,omitempty"`  // --audio-vae: the sound of a video (LTX-2.3)
+	// VideoUpscaler doubles a video before its last steps (LTX-2.3): --hires-upscalers-dir is its folder, a job names the file.
+	VideoUpscaler string `json:"video_upscaler,omitempty"`
+}
+
 // Files are the model files by name inside their folders (the folders of the paths in config.json); a file in a
 // sub-folder is "sub/name".
 type Files struct {
@@ -223,6 +240,11 @@ type Files struct {
 	VAE        string `json:"vae"`
 	TAEDecode  bool   `json:"tae_decode"`  // decode the final picture with TAE too
 	ControlNet string `json:"control_net"` // "" = none
+	// Bare: the model has no text encoder or no VAE of its own (it draws pixels), so an empty name is no mistake.
+	Bare bool `json:"bare,omitempty"`
+	// ModelArgs is --model-args, for the few models that need it to load right.
+	ModelArgs string `json:"model_args,omitempty"`
+	Extra
 	// TAE for the live preview: a file in the VAE folder, "none" for a model whose latents it cannot read
 	// (taef1 is for FLUX.1 latents; FLUX.2 has others), "vae" for a preview decoded by the full VAE (Mage-Flow:
 	// no TAE exists, its VAE decodes 512x512 in 1.6 s on a CPU), "" = the one in config.json.
@@ -246,6 +268,7 @@ type Engine struct {
 	stopping bool
 	crashes  int  // how many times sd-server exited on its own
 	crashOOM bool // the last time it was because the card's memory ran out
+	crashRef bool // the last time it was on a failed check of the input (refused)
 }
 
 const maxRestarts = 3
@@ -279,7 +302,16 @@ func (e *Engine) State() State {
 func (e *Engine) setFiles() {
 	c := e.cfg
 	te := func(p string) string { return c.Dirs.Name("text_encoders", p) }
-	f := Files{Diffusion: c.Dirs.Name("diffusion_models", c.DiffusionModel), LLM: te(c.LLM), VAE: c.Dirs.Name("vae", c.VAE), TAEDecode: c.TAEDecode}
+	f := Files{Diffusion: c.Dirs.Name("diffusion_models", c.DiffusionModel), LLM: te(c.LLM), VAE: c.Dirs.Name("vae", c.VAE), TAEDecode: c.TAEDecode, Bare: c.Bare, ModelArgs: c.ModelArgs}
+	if c.DiffusionModel == "" {
+		f.Diffusion = ""
+	}
+	if c.LLM == "" {
+		f.LLM = ""
+	}
+	if c.VAE == "" {
+		f.VAE = ""
+	}
 	if c.T5XXL != "" {
 		f.LLM, f.T5XXL = "", te(c.T5XXL)
 	}
@@ -288,6 +320,21 @@ func (e *Engine) setFiles() {
 	}
 	if c.ControlNet != "" {
 		f.ControlNet = c.Dirs.Name("controlnet", c.ControlNet)
+	}
+	if c.Extra.Tokenizer != "" {
+		f.Tokenizer = te(c.Extra.Tokenizer)
+	}
+	if c.Extra.Connectors != "" {
+		f.Connectors = te(c.Extra.Connectors)
+	}
+	if c.Extra.Uncond != "" {
+		f.Uncond = c.Dirs.Name("diffusion_models", c.Extra.Uncond)
+	}
+	if c.Extra.AudioVAE != "" {
+		f.AudioVAE = c.Dirs.Name("vae", c.Extra.AudioVAE)
+	}
+	if c.Extra.VideoUpscaler != "" {
+		f.VideoUpscaler = c.Dirs.Name("latent_upscale_models", c.Extra.VideoUpscaler)
 	}
 	f.TAE, e.state.Preview = "none", "proj"
 	if c.PreviewVAE {
@@ -314,6 +361,11 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 		return p, nil
 	}
 	var err error
+	if f.Diffusion == "" && f.Bare { // no image model: the engine only enlarges pictures (Upscale)
+		c.DiffusionModel, c.LLM, c.T5XXL, c.ClipL, c.VAE, c.TAE, c.ControlNet, c.ModelArgs = "", "", "", "", "", "", "", ""
+		c.Bare, c.TAEDecode, c.PreviewVAE, c.Extra = true, false, false, Extra{}
+		return c, nil
+	}
 	if c.DiffusionModel, err = pick("diffusion_models", f.Diffusion, "model"); err != nil {
 		return c, err
 	}
@@ -328,6 +380,8 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 				return c, err
 			}
 		}
+	} else if f.LLM == "" && f.Bare {
+		// nothing to load
 	} else if c.LLM, err = pick("text_encoders", f.LLM, "text encoder"); err != nil {
 		return c, err
 	}
@@ -346,8 +400,37 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 	}
 	// sd-server needs the full VAE even when TAE decodes the final picture.
 	c.TAEDecode = c.TAE != "" && f.TAEDecode
-	if c.VAE, err = pick("vae", f.VAE, "VAE"); err != nil {
-		return c, err
+	c.VAE = ""
+	if f.VAE != "" || !f.Bare {
+		if c.VAE, err = pick("vae", f.VAE, "VAE"); err != nil {
+			return c, err
+		}
+	}
+	c.Bare, c.ModelArgs, c.Extra = f.Bare, f.ModelArgs, Extra{}
+	if f.Tokenizer != "" {
+		if c.Extra.Tokenizer, err = pick("text_encoders", f.Tokenizer, "tokenizer"); err != nil {
+			return c, err
+		}
+	}
+	if f.Connectors != "" {
+		if c.Extra.Connectors, err = pick("text_encoders", f.Connectors, "connectors"); err != nil {
+			return c, err
+		}
+	}
+	if f.Uncond != "" {
+		if c.Extra.Uncond, err = pick("diffusion_models", f.Uncond, "unconditional model"); err != nil {
+			return c, err
+		}
+	}
+	if f.AudioVAE != "" {
+		if c.Extra.AudioVAE, err = pick("vae", f.AudioVAE, "audio VAE"); err != nil {
+			return c, err
+		}
+	}
+	if f.VideoUpscaler != "" {
+		if c.Extra.VideoUpscaler, err = pick("latent_upscale_models", f.VideoUpscaler, "video upscaler"); err != nil {
+			return c, err
+		}
 	}
 	c.ControlNet = ""
 	if f.ControlNet != "" {
@@ -377,7 +460,7 @@ func (e *Engine) Switch(f Files) (bool, error) {
 	}
 	old := e.cfg
 	if c.DiffusionModel == old.DiffusionModel && c.LLM == old.LLM && c.T5XXL == old.T5XXL && c.ClipL == old.ClipL && c.VAE == old.VAE && c.TAE == old.TAE && c.TAEDecode == old.TAEDecode &&
-		c.ControlNet == old.ControlNet {
+		c.ControlNet == old.ControlNet && c.ModelArgs == old.ModelArgs && c.Extra == old.Extra {
 		// The preview mode is asked per job: no restart for it.
 		e.cfg.PreviewVAE = c.PreviewVAE
 		e.setFiles()
@@ -406,8 +489,8 @@ func (e *Engine) SetThreads(n int) (bool, error) {
 	return true, e.relaunch(c)
 }
 
-// SetExtraDirs searches other extra models folders from now on. It restarts sd-server only when the LoRA folders
-// change: sd-server looks LoRAs up itself. The model files in use stay.
+// SetExtraDirs searches other extra models folders from now on. It restarts sd-server only when folders it
+// looks into itself change: those of the LoRAs and of Upscale. The model files in use stay.
 func (e *Engine) SetExtraDirs(extra []string, dirs Dirs) (bool, error) {
 	e.switchMu.Lock()
 	defer e.switchMu.Unlock()
@@ -417,7 +500,10 @@ func (e *Engine) SetExtraDirs(extra []string, dirs Dirs) (bool, error) {
 		return false, errors.New("the engine is stopping")
 	}
 	c := e.cfg
-	same := slices.Equal(c.Dirs["loras"], dirs["loras"])
+	same := true
+	for _, kind := range append([]string{"loras"}, readDirs...) {
+		same = same && slices.Equal(c.Dirs[kind], dirs[kind])
+	}
 	c.ExtraDirs, c.Dirs = extra, dirs
 	if same {
 		e.cfg = c
@@ -464,6 +550,13 @@ func (e *Engine) Crashes() (n int, outOfVRAM bool) {
 	return e.crashes, e.crashOOM
 }
 
+// Refused tells whether the last crash was a failed check of the job's input: the same job would crash again.
+func (e *Engine) Refused() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.crashRef
+}
+
 // relaunch replaces the running sd-server by one with the settings c. The caller holds e.mu; relaunch releases it.
 func (e *Engine) relaunch(c Config) error {
 	cmd, done := e.cmd, e.done
@@ -506,13 +599,41 @@ func (e *Engine) Stop() {
 	}
 }
 
+// mainCard is asked of the driver once: cards do not change while the program runs.
+var mainCard = sync.OnceValue(hardware.MainNVIDIA)
+
+// readDirs are the kinds of folders the scripts of Upscale read from.
+var readDirs = []string{"upscale_models", "diffusion_models", "vae"}
+
 func (e *Engine) args(port int) []string {
 	c := e.cfg
-	a := []string{"--listen-ip", "127.0.0.1", "--listen-port", strconv.Itoa(port),
-		"--diffusion-model", c.DiffusionModel, "--vae", c.VAE}
+	// A model with no text encoder and no VAE beside it (HiDream-O1, SenseNova U1.5) has everything in its one file:
+	// sd-server takes it as a whole model, with --diffusion-model it says "a checkpoint or text encoder path is required".
+	slot := "--diffusion-model"
+	if c.LLM == "" && c.T5XXL == "" && c.ClipL == "" && c.VAE == "" {
+		slot = "--model"
+	}
+	a := []string{"--listen-ip", "127.0.0.1", "--listen-port", strconv.Itoa(port)}
+	if c.DiffusionModel != "" {
+		a = append(a, slot, c.DiffusionModel)
+	}
+	if c.VAE != "" {
+		a = append(a, "--vae", c.VAE)
+	}
+	if c.ModelArgs != "" {
+		a = append(a, "--model-args", c.ModelArgs)
+	}
+	for _, x := range [][2]string{{"--tokenizer", c.Extra.Tokenizer}, {"--embeddings-connectors", c.Extra.Connectors}, {"--uncond-diffusion-model", c.Extra.Uncond}, {"--audio-vae", c.Extra.AudioVAE}} {
+		if x[1] != "" {
+			a = append(a, x[0], x[1])
+		}
+	}
+	if c.Extra.VideoUpscaler != "" {
+		a = append(a, "--hires-upscalers-dir", filepath.Dir(c.Extra.VideoUpscaler))
+	}
 	if c.T5XXL != "" {
 		a = append(a, "--t5xxl", c.T5XXL)
-	} else {
+	} else if c.LLM != "" {
 		a = append(a, "--llm", c.LLM)
 	}
 	if c.ClipL != "" {
@@ -537,6 +658,12 @@ func (e *Engine) args(port int) []string {
 		}
 		a = append(a, "--lora-apply-mode", "forward")
 	}
+	// The scripts of Upscale may read files only in these folders.
+	for _, kind := range readDirs {
+		for _, d := range c.Dirs[kind] {
+			a = append(a, "--model-dir", d)
+		}
+	}
 	if c.ControlNet != "" {
 		a = append(a, "--control-net", c.ControlNet)
 	}
@@ -549,6 +676,9 @@ func (e *Engine) args(port int) []string {
 	a = append(a, "-t", strconv.Itoa(threads))
 	if c.Offload && !slices.Contains(c.ExtraArgs, "--offload-to-cpu") {
 		a = append(a, "--offload-to-cpu")
+	}
+	if c.TextOnCPU && !slices.Contains(c.ExtraArgs, "--backend") {
+		a = append(a, "--backend", "te=cpu")
 	}
 	return append(a, c.ExtraArgs...)
 }
@@ -566,6 +696,12 @@ func (e *Engine) launch(port int) error {
 	cmd := exec.Command(e.cfg.Server, e.args(port)...)
 	cmd.Dir = filepath.Dir(e.cfg.Server)
 	cmd.Stdout, cmd.Stderr = log, log
+	// Of several NVIDIA cards sd-server sees only the best one. It would take that one by itself, but also move a small part
+	// of a large model to the others: into the 2 GB of the card that only shows the desktop (RTX 5060 with a GT 1030, 2026-12-27).
+	if id := mainCard(); id != "" && os.Getenv("CUDA_VISIBLE_DEVICES") == "" {
+		cmd.Env = append(os.Environ(), "CUDA_VISIBLE_DEVICES="+id)
+		fmt.Fprintf(log, "CUDA_VISIBLE_DEVICES=%s\n", id)
+	}
 	prepareChild(cmd)
 	if err := cmd.Start(); err != nil {
 		log.Close()
@@ -575,8 +711,12 @@ func (e *Engine) launch(port int) error {
 	done := make(chan struct{})
 	e.mu.Lock()
 	e.cmd, e.done, e.logAt = cmd, done, logAt
+	if e.stopping { // Stop came while it was starting and found no process to end
+		_ = cmd.Process.Kill()
+	}
 	e.mu.Unlock()
 	go e.waitReady(cmd)
+	go console.Follow(log.Name(), logAt, done)
 	go e.watch(cmd, log, port, done)
 	return nil
 }
@@ -595,10 +735,14 @@ func (e *Engine) waitReady(cmd *exec.Cmd) {
 			r.Body.Close()
 			if r.StatusCode == http.StatusOK {
 				e.mu.Lock()
+				path, at := e.cfg.LogFile, e.logAt
+				e.mu.Unlock()
+				device := parseDevice(readLogFrom(path, at), cardMemory) // may ask the driver: not under the lock
+				e.mu.Lock()
 				if e.cmd == cmd {
 					// The GPU lines are printed when sd-server starts, before it answers.
 					e.state.Status, e.state.Error = "ready", ""
-					e.state.Device = parseDevice(readLogFrom(e.cfg.LogFile, e.logAt))
+					e.state.Device = device
 				}
 				e.mu.Unlock()
 				return
@@ -625,12 +769,14 @@ func (e *Engine) watch(cmd *exec.Cmd, log *os.File, port int, done chan struct{}
 	}
 	e.crashes++
 	e.crashOOM = e.state.Device.Backend != "CPU" && outOfVRAM(e.cfg.LogFile, e.logAt, 64<<10)
+	e.crashRef = !e.crashOOM && refused(e.cfg.LogFile, e.logAt)
 	msg := "sd-server exited"
 	if err != nil {
 		msg += ": " + err.Error()
 	}
-	// A picture too large for the card is not a broken engine: it does not count, or the fourth one would end it.
-	counts := !(e.crashOOM && e.state.Status == "ready")
+	// A picture too large for the card, or an input the model cannot take, is not a broken engine: it does not count,
+	// or the fourth one would end it.
+	counts := !((e.crashOOM || e.crashRef) && e.state.Status == "ready")
 	if counts && e.state.Restarts >= maxRestarts {
 		e.state.Status, e.state.Error = "failed", msg+"; see "+e.cfg.LogFile
 		return
@@ -641,6 +787,12 @@ func (e *Engine) watch(cmd *exec.Cmd, log *os.File, port int, done chan struct{}
 	e.state.Status, e.state.Error = "restarting", msg
 	go func() {
 		time.Sleep(2 * time.Second)
+		e.mu.Lock()
+		gone := e.stopping || e.cmd != cmd // stopped or switched to other files meanwhile
+		e.mu.Unlock()
+		if gone {
+			return
+		}
 		if err := e.launch(port); err != nil {
 			e.mu.Lock()
 			e.state.Status, e.state.Error = "failed", err.Error()

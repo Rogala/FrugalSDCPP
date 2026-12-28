@@ -2,6 +2,8 @@ package engine
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	st "frugalsdcpp/internal/safetensors"
+	"frugalsdcpp/internal/upscale"
 )
 
-// Dirs maps each folder kind (diffusion_models, text_encoders, vae, controlnet, loras) to the folders searched for
+// Dirs maps each folder kind (diffusion_models, text_encoders, vae, controlnet, loras, upscale_models) to the folders searched for
 // it: the one of config.json first, then those of extra_model_dirs.
 type Dirs map[string][]string
 
@@ -26,23 +31,40 @@ var kindFolders = map[string][]string{
 	"vae":              {"vae"},
 	"controlnet":       {"controlnet", "model_patches"},
 	"loras":            {"loras"},
+	"upscale_models":   {"upscale_models"},
+	// ComfyUI keeps the upscalers of video models here: they work on the unfinished video, not on pictures.
+	"latent_upscale_models": {"latent_upscale_models"},
+}
+
+// kindDir is the folder of kind that holds p. The file may lie in a sub-folder (diffusion_models/z_image_turbo/a.safetensors):
+// the folder above is meant then, or the models next to it would not be listed. Without a folder of a known name it is
+// the one p is in.
+func kindDir(kind, p string) string {
+	dir := filepath.Dir(p)
+	for up, i := dir, 0; i <= maxDepth && up != filepath.Dir(up); up, i = filepath.Dir(up), i+1 {
+		if slices.ContainsFunc(kindFolders[kind], func(n string) bool { return strings.EqualFold(n, filepath.Base(up)) }) {
+			return up
+		}
+	}
+	return dir
 }
 
 // ModelDirs lists the model folders of cfg by kind.
 func ModelDirs(cfg Config) Dirs {
 	root := cfg.ModelsDir
 	if root == "" {
-		root = filepath.Dir(filepath.Dir(cfg.DiffusionModel))
+		root = filepath.Dir(kindDir("diffusion_models", cfg.DiffusionModel))
 	}
 	// A file named in config.json says where its kind is; without one it is the sub-folder of models_dir.
 	own := func(kind, p string) []string {
 		if p == "" {
 			return []string{filepath.Join(root, kind)}
 		}
-		return []string{filepath.Dir(p)}
+		return []string{kindDir(kind, p)}
 	}
 	d := Dirs{"diffusion_models": own("diffusion_models", cfg.DiffusionModel), "text_encoders": own("text_encoders", cfg.LLM),
-		"vae": own("vae", cfg.VAE), "controlnet": own("controlnet", cfg.ControlNet)}
+		"vae": own("vae", cfg.VAE), "controlnet": own("controlnet", cfg.ControlNet),
+		"upscale_models": own("upscale_models", ""), "latent_upscale_models": own("latent_upscale_models", "")}
 	if cfg.LoraDir != "" {
 		d["loras"] = []string{cfg.LoraDir}
 	}
@@ -101,6 +123,29 @@ func (d Dirs) Find(kind, name string) (string, error) {
 	return "", fmt.Errorf("%s is not in %s", name, strings.Join(d[kind], ", "))
 }
 
+// Preprocessor returns the path of an .onnx net that makes control maps, in "preprocessors" next to the other model folders,
+// or "".
+func (d Dirs) Preprocessor(name string) string {
+	if filepath.Base(name) != name || !strings.EqualFold(filepath.Ext(name), ".onnx") {
+		return ""
+	}
+	for _, dirs := range d {
+		for _, dir := range dirs {
+			// config.json may name a file in a sub-folder: diffusion_models/z_image/a.safetensors.
+			for up := filepath.Dir(dir); ; up = filepath.Dir(up) {
+				p := filepath.Join(up, "preprocessors", name)
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+					return p
+				}
+				if up == filepath.Dir(up) || up == filepath.Dir(filepath.Dir(dir)) {
+					break
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // Name is the name Find takes for the file p: its path inside the folder of kind, with "/".
 func (d Dirs) Name(kind, p string) string {
 	for _, dir := range d[kind] {
@@ -117,8 +162,10 @@ const maxDepth = 5
 
 // List lists the .safetensors files of each folder kind with those in sub-folders (people sort their models), by the
 // names Find takes; it works before the engine runs. A name that is in several folders is listed once: Find takes
-// the first.
-func (d Dirs) List() map[string][]string {
+// the first. Of upscale_models it lists the .pth files too, as most ESRGAN nets are published, and only what the engine reads.
+func (d Dirs) List() map[string][]string { return d.list(".safetensors") }
+
+func (d Dirs) list(ext string) map[string][]string {
 	out := map[string][]string{}
 	for kind := range kindFolders {
 		out[kind] = []string{}
@@ -133,10 +180,14 @@ func (d Dirs) List() map[string][]string {
 				if f.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 					folder = isDir(full) // a link (or a Windows junction) to a folder on another disk
 				}
+				fits := strings.EqualFold(filepath.Ext(name), ext)
+				if kind == "upscale_models" && ext == ".safetensors" && !folder {
+					fits = (fits || strings.EqualFold(filepath.Ext(name), ".pth")) && upscale.Kind(full) != ""
+				}
 				switch {
 				case folder && depth < maxDepth && !strings.HasPrefix(f.Name(), "."):
 					walk(full, name+"/", depth+1)
-				case !folder && strings.EqualFold(filepath.Ext(name), ".safetensors") && !seen[name]:
+				case !folder && fits && !seen[name] && !laterPart(name):
 					seen[name] = true
 					out[kind] = append(out[kind], name)
 				}
@@ -149,10 +200,47 @@ func (d Dirs) List() map[string][]string {
 	return out
 }
 
+// laterPart: a model in parts is listed once, by its first part.
+func laterPart(name string) bool { n, _ := st.Part(name); return n > 1 }
+
+// SizeOf is the size of a model file, of all its parts together.
+func SizeOf(p string) int64 {
+	var sum int64
+	for _, x := range st.Parts(p) {
+		if fi, err := os.Stat(x); err == nil {
+			sum += fi.Size()
+		}
+	}
+	return sum
+}
+
 // File is a model file as the page lists it.
 type File struct {
 	Name   string  `json:"name"`
 	SizeGB float64 `json:"size_gb"`
+	Print  string  `json:"print,omitempty"` // of a tokenizer: what it is recognised by, whatever its name
+}
+
+// Tokenizers lists the .json files among the text encoders, each with the first 16 hex digits of its SHA-256.
+func (d Dirs) Tokenizers() []File {
+	out := []File{}
+	for _, n := range d.list(".json")["text_encoders"] {
+		p, err := d.Find("text_encoders", n)
+		if err != nil {
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.Size() < 1<<20 || fi.Size() > 64<<20 { // config files are smaller
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(b)
+		out = append(out, File{Name: n, SizeGB: math.Round(float64(fi.Size())/1e6) / 1000, Print: hex.EncodeToString(sum[:8])})
+	}
+	return out
 }
 
 // Files is List with the sizes.
@@ -163,13 +251,12 @@ func (d Dirs) Files() map[string][]File {
 		for _, n := range names {
 			f := File{Name: n}
 			if p, err := d.Find(kind, n); err == nil {
-				if fi, err := os.Stat(p); err == nil {
-					f.SizeGB = math.Round(float64(fi.Size())/1e6) / 1000
-				}
+				f.SizeGB = math.Round(float64(SizeOf(p))/1e6) / 1000
 			}
 			out[kind] = append(out[kind], f)
 		}
 	}
+	out["tokenizers"] = d.Tokenizers()
 	return out
 }
 
@@ -195,7 +282,7 @@ func CheckExtraDirs(dirs []string) ([]string, error) {
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("%s has no diffusion_models, unet, text_encoders, clip, vae, loras or controlnet folder", x)
+			return nil, fmt.Errorf("%s has no diffusion_models, unet, text_encoders, clip, vae, loras, controlnet or upscale_models folder", x)
 		}
 		if !slices.Contains(out, x) {
 			out = append(out, x)

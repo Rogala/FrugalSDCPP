@@ -4,6 +4,8 @@
 //	POST /api/generate          one picture; returns {"id": ...}
 //	GET  /api/jobs/{id}         status, progress, latest preview and, when done, the picture
 //	POST /api/jobs/{id}/cancel  stop at the end of the current step
+//	POST /api/upscale           one enlarged picture; returns {"id": ...}
+//	/api/video                  videos of the Upscale tab, see video.go
 //	POST /api/save              a finished picture into outputs/<date>/ with its parameters
 //
 // It covers Create (txt2img), IMG2IMG, Inpaint, Outpaint (an inpaint job on a canvas the UI builds) and
@@ -19,12 +21,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"frugalsdcpp/internal/console"
 	"frugalsdcpp/internal/engine"
 	"frugalsdcpp/internal/hardware"
 	"frugalsdcpp/internal/output"
@@ -32,6 +36,7 @@ import (
 	"frugalsdcpp/internal/sdclient"
 	"frugalsdcpp/internal/sdcpp"
 	"frugalsdcpp/internal/version"
+	"frugalsdcpp/internal/video"
 )
 
 // Server serves /api/. Engine is nil when config.json has no engine: the UI then simulates.
@@ -57,9 +62,15 @@ type Server struct {
 	ModelDirs engine.Dirs
 	quant     quant.Runner
 
+	// HomeDir is the program's folder (of config.json): ffmpeg/ and video-temp/ are in it.
+	HomeDir string
+	video   videoState
+	made    madeState
+
 	jobMu   sync.Mutex
 	lastJob string // the latest picture job, to tell whether one is running
 	crashes int    // the engine's crashes when that job was sent
+	refs    bool   // that job had reference pictures
 
 	mu     sync.RWMutex // guards Engine, Client and Reason, which change when a downloaded build starts
 	down   sdcpp.Downloader
@@ -103,14 +114,16 @@ func (s *Server) buildInfo() *sdcpp.Info {
 
 // EngineInfo is what the UI needs to offer the sd-server download.
 type EngineInfo struct {
-	Build     string         `json:"build"`
-	Title     string         `json:"title"`
-	Page      string         `json:"page"`
-	Size      int64          `json:"size"`
-	Installed bool           `json:"installed"`
-	Published bool           `json:"published"`
-	GPU       *hardware.GPU  `json:"gpu,omitempty"`
-	Download  sdcpp.Progress `json:"download"`
+	Build     string `json:"build"`
+	Title     string `json:"title"`
+	Page      string `json:"page"`
+	Size      int64  `json:"size"`
+	Installed bool   `json:"installed"`
+	Published bool   `json:"published"`
+	// UpdateReady: a newer build is downloaded, and no picture is being made, so the page can switch to it.
+	UpdateReady bool           `json:"update_ready"`
+	GPU         *hardware.GPU  `json:"gpu,omitempty"`
+	Download    sdcpp.Progress `json:"download"`
 	// Choice is "sd_server" of config.json ("auto" or a build name); Available are the builds in the sdcpp folder,
 	// which Settings → Backend offers.
 	Choice    string   `json:"choice"`
@@ -124,11 +137,17 @@ type EngineOffer struct {
 	Title    string         `json:"title"`
 	Page     string         `json:"page"`
 	Size     int64          `json:"size"`
+	Update   bool           `json:"update"` // it replaces an older build of the same kind
 	Download sdcpp.Progress `json:"download"`
 }
 
 // offer is the build to offer, nil when there is none or the person picked another one in Settings.
 func (s *Server) offer(hw hardware.Info) *sdcpp.Build {
+	if s.Build != nil {
+		if b := sdcpp.Builds[s.Build.Name]; b.Published() && sdcpp.Outdated(s.SdcppDir, b) {
+			return &b // the engine in use is an older one, also when it was picked in Settings
+		}
+	}
 	if s.Build == nil || (s.Choice != "" && s.Choice != "auto") || !sdcpp.Installed(s.SdcppDir, *s.Build) {
 		return nil
 	}
@@ -150,11 +169,27 @@ func (s *Server) startOffer(w http.ResponseWriter, b sdcpp.Build) {
 		fmt.Printf("installed %s into %s\n", b.Name, s.SdcppDir)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.Engine == nil && s.Pending != nil {
-			s.Pending.Server, s.Build = sdcpp.Server(s.SdcppDir, b), &b
+		if s.Engine == nil {
+			s.settle(b) // nothing runs from there; else toBuild does it
+			if s.Pending != nil {
+				s.Pending.Server, s.Build = sdcpp.Server(s.SdcppDir, b), &b
+			}
 		}
 	}()
 	writeJSON(w, map[string]string{"state": "downloading"})
+}
+
+// settle puts a downloaded newer build in place; the engine must be stopped.
+func (s *Server) settle(b sdcpp.Build) {
+	done, err := sdcpp.Settle(s.SdcppDir, b, 10*time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the new engine is not in place yet, the old one stays:", err)
+	}
+	if done {
+		s.infoMu.Lock()
+		s.info, s.infoBuild = nil, "" // the version is asked again
+		s.infoMu.Unlock()
+	}
 }
 
 // startDownload fetches the pending build and then starts the engine.
@@ -237,6 +272,12 @@ type GenerateRequest struct {
 	// ControlNet: the hint picture (canny edges or a ready map) at width x height and its strength.
 	ControlImage    string  `json:"control_image"`
 	ControlStrength float64 `json:"control_strength"`
+	// ControlBuiltIn: the model itself reads the control picture (FLUX.1 Canny / Depth), no ControlNet file is loaded.
+	ControlBuiltIn bool `json:"control_built_in"`
+	// Sampling values of the model that are not the engine's defaults.
+	FlowShift    float64   `json:"flow_shift"`
+	CustomSigmas []float64 `json:"custom_sigmas"`
+	SampleArgs   string    `json:"extra_sample_args"`
 }
 
 // JobView is the UI's view of a job.
@@ -248,6 +289,9 @@ type JobView struct {
 	Detail   string   `json:"detail,omitempty"`
 	Step     int      `json:"step,omitempty"`
 	Steps    int      `json:"steps,omitempty"`
+	Pass     int      `json:"pass,omitempty"` // of a job that samples more than once
+	Part     int      `json:"part,omitempty"` // of a picture made in parts (Upscale, VAE tiling)
+	Parts    int      `json:"parts,omitempty"`
 	Preview  string   `json:"preview,omitempty"` // data: URL of the latest preview frame
 	Images   []string `json:"images,omitempty"`  // data: URLs of the finished pictures
 	Seconds  float64  `json:"seconds,omitempty"` // generation time without the queue
@@ -260,6 +304,30 @@ type JobView struct {
 	OutOfVRAM bool `json:"out_of_vram,omitempty"`
 	// Crashed: sd-server exited during this job; it is starting again.
 	Crashed bool `json:"crashed,omitempty"`
+	// Refused: it exited on a failed check of a job with reference pictures: the model cannot take them, on any device.
+	Refused bool `json:"refused,omitempty"`
+	// Of a video (generateVideo): the finished MP4, its name for the gallery and the settings in it.
+	Path       string `json:"path,omitempty"`
+	Picture    string `json:"picture,omitempty"`
+	Parameters string `json:"parameters,omitempty"`
+}
+
+// Preprocessor serves a net that makes control maps in the page (depth, pose): preprocessors/ in the models folder or in
+// one of the extra folders.
+func (s *Server) Preprocessor(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	s.mu.RLock()
+	dirs := s.ModelDirs
+	s.mu.RUnlock()
+	if p := dirs.Preprocessor(name); p != "" {
+		http.ServeFile(w, r, p)
+		return
+	}
+	if r.Method == http.MethodHead { // the page only asks whether the file is there
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +344,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.pictures(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "pictures"), "/"))
 		return
 	}
+	if path == "video" || strings.HasPrefix(path, "video/") {
+		s.videoAPI(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "video"), "/")) // a large file must not hold the lock below
+		return
+	}
 	if path == "engine/cpu" && r.Method == http.MethodPost {
 		s.toBuild(w, "cpu", false)
 		return
@@ -283,10 +355,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if path == "engine/build" && r.Method == http.MethodPost {
 		var req struct {
 			Build string `json:"build"` // "auto" or a build name
+			Quiet bool   `json:"quiet"` // the page does it by itself: not while another page makes a picture
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
 			httpError(w, http.StatusBadRequest, err)
 			return
+		}
+		if req.Quiet {
+			s.mu.RLock()
+			busy := s.generating()
+			s.mu.RUnlock()
+			if busy {
+				httpError(w, http.StatusConflict, errors.New("a picture is being made"))
+				return
+			}
 		}
 		s.toBuild(w, req.Build, true)
 		return
@@ -324,6 +406,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.status(w)
 	case path == "generate" && r.Method == http.MethodPost:
 		s.generate(w, r)
+	case path == "generate/video" && r.Method == http.MethodPost:
+		s.generateVideo(w, r)
+	case path == "upscale" && r.Method == http.MethodPost:
+		s.upscale(w, r)
 	case path == "models" && r.Method == http.MethodGet:
 		s.models(w)
 	case path == "save" && r.Method == http.MethodPost:
@@ -349,8 +435,10 @@ type statusView struct {
 	engine.State
 	Hardware   hardware.Info `json:"hardware"`
 	Live       hardware.Live `json:"live"`
+	Busy       bool          `json:"busy"` // a picture or a file is being made: not the time to restart the program
 	OutputDir  string        `json:"output_dir,omitempty"`
 	Sdcpp      *EngineInfo   `json:"sdcpp,omitempty"`
+	VideoJob   string        `json:"video_job,omitempty"`   // the video that is being made: a page opened again goes on with it
 	SdcppBuild *sdcpp.Info   `json:"sdcpp_build,omitempty"` // which sd.cpp runs: shown in the top bar and the report
 	Version    string        `json:"version"`
 	Threads    int           `json:"threads"` // of config.json; 0: all logical processors
@@ -376,7 +464,7 @@ func (s *Server) status(w http.ResponseWriter) {
 	if d := s.ModelDirs["diffusion_models"]; len(d) > 0 {
 		modelDisk = d[0]
 	}
-	v := statusView{Hardware: s.pc(), Live: hardware.Now(modelDisk), Version: version.Version}
+	v := statusView{Hardware: s.pc(), Live: hardware.Now(modelDisk), Version: version.Version, Busy: s.generating() || s.quant.Busy()}
 	if s.Engine == nil {
 		v.State = engine.State{Status: "off", Error: s.Reason}
 	} else {
@@ -394,8 +482,11 @@ func (s *Server) status(w http.ResponseWriter) {
 			v.Sdcpp.Choice = "auto"
 		}
 		if b := s.offer(s.pc()); b != nil {
-			v.Sdcpp.Offer = &EngineOffer{Title: b.Title, Page: b.Page, Size: b.Size(), Download: v.Sdcpp.Download}
+			v.Sdcpp.Offer = &EngineOffer{Title: b.Title, Page: b.Page, Size: b.Size(), Update: sdcpp.Outdated(s.SdcppDir, *b), Download: v.Sdcpp.Download}
+		}
+		if v.Sdcpp.Installed {
 			v.Sdcpp.Download = sdcpp.Progress{} // it is not for the engine in use
+			v.Sdcpp.UpdateReady = s.Engine != nil && sdcpp.Fresh(s.SdcppDir, *s.Build) && !s.generating()
 		}
 		for _, n := range []string{"cpu", "vulkan", "cuda12"} {
 			if sdcpp.Installed(s.SdcppDir, sdcpp.Builds[n]) {
@@ -409,6 +500,11 @@ func (s *Server) status(w http.ResponseWriter) {
 	} else if s.Pending != nil {
 		v.Threads, v.ExtraDirs = s.Pending.Threads, s.Pending.ExtraDirs
 	}
+	s.made.mu.Lock()
+	if s.made.running {
+		v.VideoJob = s.made.view.ID
+	}
+	s.made.mu.Unlock()
 	v.SdcppBuild = s.buildInfo()
 	writeJSON(w, v)
 }
@@ -428,7 +524,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req SaveRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<20)).Decode(&req); err != nil {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -442,6 +538,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
+	console.Line("  saved %s", path)
 	writeJSON(w, map[string]string{"path": path})
 }
 
@@ -451,6 +548,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 //	GET /api/pictures/days                the day folders with the number of pictures
 //	GET /api/pictures/file?name=...       one picture
 //	GET /api/pictures/thumb?name=...      a small JPEG of it
+//	GET /api/pictures/info?name=...       size and settings of a video
 func (s *Server) pictures(w http.ResponseWriter, r *http.Request, what string) {
 	if s.Saver == nil {
 		httpError(w, http.StatusServiceUnavailable, errors.New("no output folder"))
@@ -489,9 +587,42 @@ func (s *Server) pictures(w http.ResponseWriter, r *http.Request, what string) {
 			break
 		}
 		w.Header().Set("Content-Type", "image/png")
+		if output.IsVideo(name) {
+			w.Header().Set("Content-Type", "video/mp4")
+		}
 		http.ServeContent(w, r, "", info.ModTime(), f)
 		return
+	case "info": // of a video: a picture has its settings in the list
+		tools, ok := s.ffmpeg()
+		path, there := s.savedVideo(name)
+		if !ok || !there {
+			break
+		}
+		v, err := video.Probe(tools, path)
+		if err != nil {
+			break
+		}
+		writeJSON(w, map[string]any{"width": v.Width, "height": v.Height, "duration": v.Duration, "parameters": v.Comment})
+		return
 	case "thumb":
+		if output.IsVideo(name) {
+			tools, ok := s.ffmpeg()
+			path, there := s.savedVideo(name)
+			if !ok || !there {
+				break
+			}
+			v, err := video.Probe(tools, path)
+			if err != nil {
+				break
+			}
+			small, err := video.Frame(r.Context(), tools, path, v, 0, 320)
+			if err != nil {
+				break
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(small)
+			return
+		}
 		var small bytes.Buffer
 		if err := s.Saver.Thumb(&small, name, 320); err != nil {
 			break
@@ -523,7 +654,7 @@ func (s *Server) models(w http.ResponseWriter) {
 func (s *Server) toBuild(w http.ResponseWriter, name string, save bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.Engine == nil || s.Build == nil {
+	if (s.Engine == nil && s.Pending == nil) || s.Build == nil {
 		httpError(w, http.StatusConflict, errors.New("no engine build to replace"))
 		return
 	}
@@ -547,21 +678,46 @@ func (s *Server) toBuild(w http.ResponseWriter, name string, save bool) {
 		}
 		s.Choice = name
 	}
-	if b.Name == s.Build.Name {
+	same := b.Name == s.Build.Name
+	if s.Engine != nil && same && !sdcpp.Fresh(s.SdcppDir, b) {
 		writeJSON(w, map[string]any{"restarted": false, "state": s.Engine.State()})
 		return
 	}
-	cfg := s.Engine.Config()
-	var gpu *hardware.GPU
-	cfg.Offload, cfg.VAETiling = false, false
-	if b.Name != "cpu" {
-		gpu = hw.BestGPU()
-		cfg.Offload, cfg.VAETiling = sdcpp.Tuning(gpu)
+	var cfg engine.Config
+	if s.Engine != nil {
+		cfg = s.Engine.Config()
+	} else {
+		cfg = *s.Pending // it did not start, or waits for its files
+	}
+	before, gpu := cfg, s.GPU
+	if !same { // an update keeps the settings of the engine it replaces
+		gpu, cfg.Offload, cfg.VAETiling, cfg.TextOnCPU = nil, false, false, false
+		if b.Name != "cpu" {
+			gpu = hw.BestGPU()
+			cfg.Offload, cfg.VAETiling = sdcpp.Tuning(gpu)
+			cfg.TextOnCPU = gpu != nil && gpu.Small()
+		}
 	}
 	cfg.Server = sdcpp.Server(s.SdcppDir, b)
-	s.Engine.Stop()
+	if s.Engine != nil {
+		s.Engine.Stop()
+	}
+	s.settle(b)
+	if s.Engine == nil && strings.HasPrefix(s.Reason, "files not found") {
+		s.Pending, s.Build, s.GPU = &cfg, &b, gpu
+		writeJSON(w, map[string]any{"restarted": false, "state": engine.State{Status: "off", Error: s.Reason}})
+		return
+	}
 	e, err := engine.Start(cfg)
 	if err != nil {
+		if old, oldErr := engine.Start(before); s.Engine != nil && oldErr == nil {
+			s.Engine, s.Client = old, sdclient.New(old.BaseURL())
+		} else {
+			if oldErr == nil {
+				old.Stop()
+			}
+			s.Engine, s.Client, s.Pending, s.Reason = nil, nil, &before, err.Error() // another build can still be picked
+		}
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -689,6 +845,9 @@ func (s *Server) switchFiles(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusServiceUnavailable, errors.New("no engine"))
 		return
 	}
+	if !s.notDuringVideo(w) {
+		return
+	}
 	var f engine.Files
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&f); err != nil {
 		httpError(w, http.StatusBadRequest, err)
@@ -715,7 +874,7 @@ func (s *Server) ready(w http.ResponseWriter) bool {
 }
 
 func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
-	if !s.ready(w) {
+	if !s.ready(w) || !s.notDuringVideo(w) {
 		return
 	}
 	var g GenerateRequest
@@ -727,7 +886,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 	if g.Mode != "controlnet" {
 		g.ControlImage, g.ControlStrength = "", 0
 	}
-	if g.Mode != "edit" {
+	if g.Mode != "edit" && g.Mode != "img2img" {
 		g.RefImages = nil
 	}
 	switch g.Mode {
@@ -744,6 +903,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		}
 		if g.Mode == "img2img" {
 			g.MaskImage = ""
+			if len(g.RefImages) > 4 { // samples next to the picture that is redrawn, for models that can edit
+				httpError(w, http.StatusBadRequest, errors.New("IMG2IMG takes at most four pictures"))
+				return
+			}
 		}
 	case "edit":
 		// A Create job with reference pictures (FLUX.2 klein reads them as extra tokens).
@@ -755,7 +918,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 	case "controlnet":
 		// A Create job with a control image; the hint is made by the UI.
 		g.InitImage, g.Strength, g.MaskImage = "", 0, ""
-		if !s.Engine.State().Control {
+		if !g.ControlBuiltIn && !s.Engine.State().Control {
 			httpError(w, http.StatusBadRequest, errors.New("no ControlNet file in config.json (engine.control_net)"))
 			return
 		}
@@ -775,25 +938,14 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		g.CFG = 1
 	}
 	st := s.Engine.State()
-	tiling := st.Tiling
-	if g.VAETiling != nil && !st.TilingFixed() {
-		tiling = *g.VAETiling
-	}
-	if len(s.Engine.Config().Dirs["loras"]) > 1 {
-		for i := range g.LoRAs {
-			p, err := s.Client.LoRAPath(g.LoRAs[i].Path)
-			if err != nil {
-				httpError(w, http.StatusBadGateway, err)
-				return
-			}
-			g.LoRAs[i].Path = p
-		}
+	if err := s.loraPaths(g.LoRAs); err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
 	}
 	req := &sdclient.ImageRequest{
 		Prompt: g.Prompt, NegativePrompt: g.Negative, Width: g.Width, Height: g.Height, Seed: g.Seed, BatchCount: 1,
-		SampleParams: sdclient.SampleParams{Scheduler: g.Scheduler, SampleMethod: g.Sampler, SampleSteps: g.Steps,
-			Guidance: sdclient.Guidance{TxtCfg: g.CFG, DistilledGuidance: g.Guidance}},
-		VAETilingParams: sdclient.Tiling{Enabled: tiling},
+		SampleParams:    g.sampling(),
+		VAETilingParams: sdclient.Tiling{Enabled: g.tiling(st)},
 		OutputFormat:    "png",
 		LoRA:            g.LoRAs,
 		InitImage:       stripDataURL(g.InitImage),
@@ -813,19 +965,67 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	crashes, _ := s.Engine.Crashes()
+	console.Job("%s", g.title(st.Files.Diffusion))
 	id, err := s.Client.SubmitImage(req)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
 	s.jobMu.Lock()
-	s.lastJob, s.crashes = id, crashes
+	s.lastJob, s.crashes, s.refs = id, crashes, len(req.RefImages) > 0
 	s.jobMu.Unlock()
 	writeJSON(w, map[string]string{"id": id})
 }
 
+// title is what the program's window says about the job.
+func (g *GenerateRequest) title(model string) string {
+	kind := "picture"
+	switch {
+	case g.MaskImage != "":
+		kind = "inpaint"
+	case g.InitImage != "":
+		kind = "img2img"
+	case len(g.RefImages) > 0:
+		kind = "edit"
+	case g.ControlImage != "":
+		kind = "controlnet"
+	}
+	return fmt.Sprintf("%s %dx%d, %d steps, %s, seed %d, %s", kind, g.Width, g.Height, g.Steps, g.Sampler, g.Seed, filepath.Base(model))
+}
+
+func (g *GenerateRequest) sampling() sdclient.SampleParams {
+	return sdclient.SampleParams{Scheduler: g.Scheduler, SampleMethod: g.Sampler, SampleSteps: g.Steps,
+		Guidance:  sdclient.Guidance{TxtCfg: g.CFG, DistilledGuidance: g.Guidance},
+		FlowShift: g.FlowShift, CustomSigmas: g.CustomSigmas, ExtraArgs: g.SampleArgs}
+}
+
+func (g *GenerateRequest) tiling(st engine.State) bool {
+	if g.VAETiling != nil && !st.TilingFixed() {
+		return *g.VAETiling
+	}
+	return st.Tiling
+}
+
+// loraPaths puts the names sd-server uses in place of the file names.
+func (s *Server) loraPaths(list []sdclient.LoRA) error {
+	if len(s.Engine.Config().Dirs["loras"]) < 2 {
+		return nil
+	}
+	for i := range list {
+		p, err := s.Client.LoRAPath(list[i].Path)
+		if err != nil {
+			return err
+		}
+		list[i].Path = p
+	}
+	return nil
+}
+
 // generating reports whether the latest picture job is still queued or running.
 func (s *Server) generating() bool {
+	if s.videoRunning() || s.madeRunning() {
+		return true
+	}
 	s.jobMu.Lock()
 	id := s.lastJob
 	s.jobMu.Unlock()
@@ -840,14 +1040,14 @@ func (s *Server) generating() bool {
 // nil. Its end may be noticed a moment after the first request fails.
 func (s *Server) crashed(id string) *JobView {
 	s.jobMu.Lock()
-	last, before := s.lastJob, s.crashes
+	last, before, refs := s.lastJob, s.crashes, s.refs
 	s.jobMu.Unlock()
 	if id != last {
 		return nil
 	}
 	for i := 0; i < 15; i++ {
 		if n, oom := s.Engine.Crashes(); n > before {
-			return &JobView{ID: id, Status: "failed", Error: "sd-server exited", Restarted: true, OutOfVRAM: oom, Crashed: true}
+			return &JobView{ID: id, Status: "failed", Error: "sd-server exited", Restarted: true, OutOfVRAM: oom, Crashed: true, Refused: refs && s.Engine.Refused()}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -859,20 +1059,35 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off"))
 		return
 	}
-	j, err := s.Client.Job(id)
+	if v := s.madeJob(id); v != nil { // a video: its own watcher asks the engine
+		writeJSON(w, v)
+		return
+	}
+	v, _, err := s.look(id)
 	if err != nil {
-		if v := s.crashed(id); v != nil {
-			writeJSON(w, v)
-			return
-		}
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
+	writeJSON(w, v)
+}
+
+// look asks the engine about a job; call with s.mu held and an engine there.
+func (s *Server) look(id string) (*JobView, *sdclient.Job, error) {
+	j, err := s.Client.Job(id)
+	if err != nil {
+		if v := s.crashed(id); v != nil {
+			return v, nil, nil
+		}
+		return nil, nil, err
+	}
 	v := JobView{ID: j.ID, Status: j.Status, Queue: j.QueuePosition}
 	if p := j.Progress; p != nil {
-		v.Stage, v.Detail, v.ElapsedS = p.Stage, p.Detail, float64(p.ElapsedMs)/1000
+		v.Stage, v.Detail, v.ElapsedS, v.Pass = p.Stage, p.Detail, float64(p.ElapsedMs)/1000, p.Pass
 		if p.Unit == "steps" && p.Completed != nil && p.Total != nil {
 			v.Step, v.Steps = *p.Completed, *p.Total
+		}
+		if p.Unit == "tiles" && p.Completed != nil && p.Total != nil {
+			v.Part, v.Parts = *p.Completed, *p.Total
 		}
 	}
 	if j.Preview != nil && j.Preview.B64 != "" && !j.Done() {
@@ -885,6 +1100,13 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 		}
 		for _, im := range j.Result.Images {
 			v.Images = append(v.Images, "data:"+mime+";base64,"+im.B64)
+		}
+		for _, m := range j.Result.Media {
+			if m.Error != nil {
+				v.Error = m.Error.Message
+			} else {
+				v.Images = append(v.Images, "data:"+m.MIME+";base64,"+m.B64)
+			}
 		}
 	}
 	if j.Started != nil && j.Completed != nil {
@@ -901,12 +1123,13 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 		}
 	}
 	if j.Status == "failed" {
+		console.Failed(id, v.Error)
 		v.OutOfVRAM = s.Engine.OutOfVRAM()
 		if v.Restarted, err = s.Engine.RecoverLost(); err != nil {
 			v.Error += "; the engine did not start again: " + err.Error()
 		}
 	}
-	writeJSON(w, v)
+	return &v, j, nil
 }
 
 func (s *Server) cancel(w http.ResponseWriter, id string) {
@@ -918,6 +1141,7 @@ func (s *Server) cancel(w http.ResponseWriter, id string) {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
+	console.Stopped()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

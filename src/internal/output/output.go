@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,50 @@ func (s *Saver) Save(png []byte, params, mode string, seed int64, now time.Time)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	path, err := s.next(mode, seed, ".png", now)
+	if err != nil {
+		return "", err
+	}
+	// O_EXCL: never overwrite, even if another program wrote the same name meanwhile.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return "", err
+	}
+	return path, f.Close()
+}
+
+// SaveVideo copies a finished MP4 into the folder and returns the path it wrote.
+func (s *Saver) SaveVideo(file, mode string, seed int64, now time.Time) (string, error) {
+	in, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.next(mode, seed, ".mp4", now)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(f, in)
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// next makes the folder of the day and gives the name of the next file in it.
+func (s *Saver) next(mode string, seed int64, ext string, now time.Time) (string, error) {
 	dir := filepath.Join(s.Dir, now.Format("2006-01-02"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -52,19 +97,7 @@ func (s *Saver) Save(png []byte, params, mode string, seed int64, now time.Time)
 			}
 		}
 	}
-	name := fmt.Sprintf("%05d-%s-%d.png", next, safe(mode), seed)
-	path := filepath.Join(dir, name)
-	// O_EXCL: never overwrite, even if another program wrote the same name meanwhile.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(path)
-		return "", err
-	}
-	return path, f.Close()
+	return filepath.Join(dir, fmt.Sprintf("%05d-%s-%d%s", next, safe(mode), seed, ext)), nil
 }
 
 var unsafeChars = regexp.MustCompile(`[^a-z0-9]+`)

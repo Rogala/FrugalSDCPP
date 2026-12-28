@@ -71,14 +71,15 @@ func meminfo(field string) uint64 {
 // gpus lists the cards of Linux (/sys/class/drm). NVIDIA cards come from nvidia-smi, which is installed with
 // NVIDIA's driver: without that driver (nouveau) a card is not listed, and the processor does the work.
 func gpus() []GPU {
-	out := parseSMI(nvidiaSMI())
+	out := parseSMI(askSMI("name,memory.total,compute_cap,driver_version"))
 	return append(out, drmCards("/sys/class/drm")...)
 }
 
-func nvidiaSMI() string {
+// askSMI asks nvidia-smi for some fields of each card; "" without it.
+func askSMI(fields string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total,compute_cap,driver_version",
+	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+fields,
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return ""

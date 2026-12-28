@@ -6,10 +6,14 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 )
 
 // Tensor describes one tensor entry of a safetensors header.
@@ -19,6 +23,7 @@ type Tensor struct {
 	Shape  []int64
 	Offset int64 // absolute offset of the data in the file
 	Size   int64 // data size in bytes
+	f      *os.File
 }
 
 // Elements returns the number of elements of the tensor.
@@ -32,8 +37,8 @@ func (t *Tensor) Elements() int64 {
 
 // File is an open safetensors file.
 type File struct {
-	f        *os.File
-	Tensors  []*Tensor // sorted by data offset
+	files    []*os.File
+	Tensors  []*Tensor // sorted by part and data offset
 	ByName   map[string]*Tensor
 	Metadata map[string]string
 }
@@ -46,8 +51,58 @@ type headerEntry struct {
 
 const maxHeaderSize = 256 << 20
 
-// Open parses the header of a safetensors file.
+// Authors publish large models in parts: model-00001-of-00008.safetensors.
+var partName = regexp.MustCompile(`^(.*)-(\d{5})-of-(\d{5})(\.safetensors)$`)
+
+// Part tells which part of how many the file is; 0, 0 for a whole file.
+func Part(path string) (n, of int) {
+	if m := partName.FindStringSubmatch(filepath.Base(path)); m != nil {
+		n, _ = strconv.Atoi(m[2])
+		of, _ = strconv.Atoi(m[3])
+	}
+	return n, of
+}
+
+// Parts returns the paths of all parts of the model that path is a part of, or path alone for a whole file.
+func Parts(path string) []string {
+	m := partName.FindStringSubmatch(filepath.Base(path))
+	_, of := Part(path)
+	if m == nil || of < 1 || of > 1000 {
+		return []string{path}
+	}
+	out := make([]string, of)
+	for i := range out {
+		out[i] = filepath.Join(filepath.Dir(path), fmt.Sprintf("%s-%05d-of-%s%s", m[1], i+1, m[3], m[4]))
+	}
+	return out
+}
+
+// Open parses the header of a safetensors file. Any part of a model in parts opens the whole model.
 func Open(path string) (*File, error) {
+	out := &File{ByName: map[string]*Tensor{}, Metadata: map[string]string{}}
+	for _, p := range Parts(path) {
+		one, err := openOne(p)
+		if err != nil {
+			out.Close()
+			return nil, err
+		}
+		out.files = append(out.files, one.files...)
+		for _, t := range one.Tensors {
+			if out.ByName[t.Name] != nil {
+				out.Close()
+				return nil, fmt.Errorf("%s: tensor %q is in another part too", p, t.Name)
+			}
+			out.ByName[t.Name] = t
+		}
+		out.Tensors = append(out.Tensors, one.Tensors...)
+		for k, v := range one.Metadata {
+			out.Metadata[k] = v
+		}
+	}
+	return out, nil
+}
+
+func openOne(path string) (*File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -78,7 +133,7 @@ func Open(path string) (*File, error) {
 		return nil, fmt.Errorf("%s: parse header: %w", path, err)
 	}
 	base := 8 + hlen
-	out := &File{f: f, ByName: map[string]*Tensor{}, Metadata: map[string]string{}}
+	out := &File{files: []*os.File{f}, ByName: map[string]*Tensor{}, Metadata: map[string]string{}}
 	for name, msg := range hdr {
 		if name == "__metadata__" {
 			_ = json.Unmarshal(msg, &out.Metadata)
@@ -95,6 +150,7 @@ func Open(path string) (*File, error) {
 			Shape:  e.Shape,
 			Offset: base + e.DataOffsets[0],
 			Size:   e.DataOffsets[1] - e.DataOffsets[0],
+			f:      f,
 		}
 		if t.Size < 0 || t.Offset+t.Size > st.Size() {
 			f.Close()
@@ -114,14 +170,20 @@ func Open(path string) (*File, error) {
 // Read returns the raw bytes of a tensor.
 func (f *File) Read(t *Tensor) ([]byte, error) {
 	buf := make([]byte, t.Size)
-	if _, err := f.f.ReadAt(buf, t.Offset); err != nil {
+	if _, err := t.f.ReadAt(buf, t.Offset); err != nil {
 		return nil, fmt.Errorf("read tensor %q: %w", t.Name, err)
 	}
 	return buf, nil
 }
 
-// Close closes the underlying file.
-func (f *File) Close() error { return f.f.Close() }
+// Close closes the underlying files.
+func (f *File) Close() error {
+	var errs []error
+	for _, x := range f.files {
+		errs = append(errs, x.Close())
+	}
+	return errors.Join(errs...)
+}
 
 // DTypeSize returns the element size in bytes, or 0 for unknown types.
 func DTypeSize(dtype string) int64 {

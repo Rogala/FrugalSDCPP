@@ -27,8 +27,10 @@ const (
 // projections and normalization layers. It mirrors the layers Comfy-Org keeps in
 // float in its own int8 convrot releases. It also keeps Anima's small LLM adapter in float:
 // its author warns that it holds much of the prompt knowledge. FLUX.3's emb_in.* and ref_time_in are its
-// img_in and time_in under other names. T5's shared.weight is its token embedding (the same as embed_tokens).
-const DefaultExclude = `(?i)(embed|final_layer|lm_head|norm|^proj_out|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared\.)`
+// img_in and time_in under other names. T5's shared.weight is its token embedding (the same as embed_tokens);
+// the layer itself is called just "shared".
+// lq_proj reads the small picture in RelayVSR. head and time_projection are Wan's output and time layers.
+const DefaultExclude = `(?i)(embed|final_layer|lm_head|norm|^proj_out|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared(\.|$)|^lq_proj|^head\.|^time_projection)`
 
 // int8Only matches layers that stay in int8 in the mixed and int4 modes because int4 breaks the picture.
 // Anima's per-block adaLN modulation in int4 washes out colors and changes the style (measured 2026-12-12,
@@ -40,6 +42,24 @@ var int8Only = regexp.MustCompile(`(?i)(adaln_modulation_(self_attn|cross_attn|m
 // mlpPattern selects feed-forward layers for ModeMixed.
 // FLUX.3 names them mlp_in / mlp_out.
 var mlpPattern = regexp.MustCompile(`(?i)(feed_forward|\.mlp\.|\.mlp_(in|out)(\.|$)|\.ffn\.|\.ff\.|_mlp\.)`)
+
+// layerGroup returns the convrot group of a layer: the wanted one, or for a wide layer it does not divide the largest that
+// does (Boogu's 3360 takes 16, as in ComfyUI's own int8 file). 0: the layer stays in float. Narrow layers and those of
+// the vision encoders are small and stay as they were.
+func layerGroup(module string, in int64, want int) int {
+	if in%int64(want) == 0 {
+		return want
+	}
+	if in < 2048 || strings.Contains(module, "visual.") {
+		return 0
+	}
+	for g := want / 4; g >= 16; g /= 4 {
+		if in%int64(g) == 0 {
+			return g
+		}
+	}
+	return 0
+}
 
 // Options configures a conversion.
 type Options struct {
@@ -76,6 +96,7 @@ const (
 	toInt8
 	toInt4
 	toBF16 // NVFP4 layers that stay in float are expanded to BF16
+	toOnes // a tensor the source lacks, written as ones (missingNorm)
 )
 
 type step struct {
@@ -84,7 +105,9 @@ type step struct {
 	src    *st.Tensor // the weight (quantized) or the tensor to copy
 	out    int64
 	in     int64
-	nvfp4  bool // the source weight is ComfyUI NVFP4 (sd.cpp cannot load it as is)
+	nvfp4  bool         // the source weight is ComfyUI NVFP4 (sd.cpp cannot load it as is)
+	group  int          // convrot group of a quantized layer
+	parts  []*st.Tensor // a layer joined from several weights (fuse.go); src is the first of them
 }
 
 // Stats summarizes a conversion.
@@ -94,11 +117,26 @@ type Stats struct {
 	Elapsed                             time.Duration
 }
 
+// inBytes is the size of what a step reads.
+func (s step) inBytes() int64 {
+	if s.parts == nil {
+		return s.src.Size
+	}
+	var n int64
+	for _, t := range s.parts {
+		n += t.Size
+	}
+	return n
+}
+
 func moduleOf(name string) string { return strings.TrimSuffix(name, ".weight") }
 
 // sourceWeight returns the float32 weight of a module, dequantizing ComfyUI fp8 scaled
 // weights (F8_E4M3 + scalar or per-row weight_scale) and NVFP4 weights.
 func sourceWeight(f *st.File, s step) ([]float32, error) {
+	if s.parts != nil {
+		return fusedWeight(f, s.parts)
+	}
 	if s.nvfp4 {
 		w, _, _, err := dequantNVFP4(f, s.src)
 		return w, err
@@ -146,6 +184,18 @@ func sourceWeight(f *st.File, s step) ([]float32, error) {
 	return w, nil
 }
 
+// missingNorm returns the final norm that ComfyUI's Mistral Small file for FLUX.2 leaves out together with the last ten
+// layers, or nil. FLUX.2 takes the states of the layers before it, so its values are never used, but stable-diffusion.cpp
+// does not load the file without it. Checked with a picture (2026-12-25): the prompt is followed.
+func missingNorm(f *st.File) *step {
+	embed, last := f.ByName["model.embed_tokens.weight"], f.ByName["model.layers.29.input_layernorm.weight"]
+	if embed == nil || last == nil || len(embed.Shape) != 2 || embed.Shape[1] != 5120 ||
+		f.ByName["model.norm.weight"] != nil || f.ByName["model.layers.30.input_layernorm.weight"] != nil {
+		return nil
+	}
+	return &step{module: "model.norm", kind: toOnes, src: &st.Tensor{}, out: embed.Shape[1]}
+}
+
 // plan decides what happens to every tensor of the source file.
 func plan(f *st.File, opt Options) ([]step, error) {
 	var steps []step
@@ -182,7 +232,8 @@ func plan(f *st.File, opt Options) ([]step, error) {
 				skip[m+s] = true
 			}
 		}
-		eligible := !opt.Exclude.MatchString(m) && in%int64(opt.Group) == 0 && out >= 16
+		group := layerGroup(m, in, opt.Group)
+		eligible := !opt.Exclude.MatchString(m) && group > 0 && out >= 16
 		switch t.DType {
 		case "BF16", "F16", "F32", "F8_E4M3":
 		case "U8":
@@ -206,7 +257,7 @@ func plan(f *st.File, opt Options) ([]step, error) {
 			kind = toInt4
 		}
 		markReplaced()
-		steps = append(steps, step{module: m, kind: kind, src: t, out: out, in: in, nvfp4: nvfp4})
+		steps = append(steps, step{module: m, kind: kind, src: t, out: out, in: in, nvfp4: nvfp4, group: group})
 	}
 	// The scaled_fp8 marker (an empty tensor) means nothing once the weights are converted.
 	if t, ok := f.ByName["scaled_fp8"]; ok && t.Size == 0 {
@@ -217,7 +268,10 @@ func plan(f *st.File, opt Options) ([]step, error) {
 			steps = append(steps, step{kind: keep, src: t})
 		}
 	}
-	return steps, nil
+	if n := missingNorm(f); n != nil {
+		steps = append(steps, *n)
+	}
+	return fuseAttention(f, steps), nil
 }
 
 func comfyQuantJSON(kind moduleKind, group int) []byte {
@@ -228,18 +282,28 @@ func comfyQuantJSON(kind moduleKind, group int) []byte {
 	return []byte(fmt.Sprintf(`{"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": %d}`, group))
 }
 
-func outTensors(s step, group int) []st.OutTensor {
+// relayNorm: the authors' RelayVSR file writes these two as [N, 1, 1], stable-diffusion.cpp takes [N] (as in ComfyUI's file).
+var relayNorm = regexp.MustCompile(`(^|\.)lq_proj\.norm[12]\.weight$`)
+
+func outTensors(s step) []st.OutTensor {
 	if s.kind == keep {
-		return []st.OutTensor{{Name: s.src.Name, DType: s.src.DType, Shape: s.src.Shape, Size: s.src.Size}}
+		shape := s.src.Shape
+		if len(shape) == 3 && shape[1] == 1 && shape[2] == 1 && relayNorm.MatchString(s.src.Name) {
+			shape = shape[:1]
+		}
+		return []st.OutTensor{{Name: s.src.Name, DType: s.src.DType, Shape: shape, Size: s.src.Size}}
 	}
 	if s.kind == toBF16 {
 		return []st.OutTensor{{Name: s.module + ".weight", DType: "BF16", Shape: []int64{s.out, s.in}, Size: s.out * s.in * 2}}
+	}
+	if s.kind == toOnes {
+		return []st.OutTensor{{Name: s.module + ".weight", DType: "F32", Shape: []int64{s.out}, Size: s.out * 4}}
 	}
 	wIn, wSize := s.in, s.out*s.in
 	if s.kind == toInt4 {
 		wIn, wSize = s.in/2, s.out*s.in/2
 	}
-	cq := comfyQuantJSON(s.kind, group)
+	cq := comfyQuantJSON(s.kind, s.group)
 	// ComfyUI's canonical scale shapes: int8_tensorwise [N, 1], convrot_w4a4 [N].
 	scaleShape := []int64{s.out, 1}
 	if s.kind == toInt4 {
@@ -284,8 +348,8 @@ func Convert(src, dst string, opt Options) (*Stats, error) {
 	var outPlan []st.OutTensor
 	stats := &Stats{}
 	for _, s := range steps {
-		outPlan = append(outPlan, outTensors(s, opt.Group)...)
-		stats.InBytes += s.src.Size
+		outPlan = append(outPlan, outTensors(s)...)
+		stats.InBytes += s.inBytes()
 	}
 	meta := map[string]string{}
 	for k, v := range f.Metadata {
@@ -308,7 +372,7 @@ func Convert(src, dst string, opt Options) (*Stats, error) {
 		if opt.Progress != nil {
 			opt.Progress(done, stats.InBytes)
 		}
-		done += s.src.Size
+		done += s.inBytes()
 		if s.kind == keep {
 			raw, err := f.Read(s.src)
 			if err != nil {
@@ -319,6 +383,19 @@ func Convert(src, dst string, opt Options) (*Stats, error) {
 			}
 			stats.KeptTensors++
 			stats.OutBytes += int64(len(raw))
+			continue
+		}
+		if s.kind == toOnes {
+			ones := make([]float32, s.out)
+			for j := range ones {
+				ones[j] = 1
+			}
+			data := st.Float32ToBytes(ones)
+			if err := w.Write(s.module+".weight", data); err != nil {
+				return fail(err)
+			}
+			stats.OutBytes += int64(len(data))
+			opt.Log("added %s.weight: the source leaves it out, the engine needs it", s.module)
 			continue
 		}
 		wf, err := sourceWeight(f, s)
@@ -337,14 +414,14 @@ func Convert(src, dst string, opt Options) (*Stats, error) {
 		var data []byte
 		var scale []float32
 		if s.kind == toInt4 {
-			r, err := convrot.QuantizeW4A4(wf, int(s.out), int(s.in), opt.Group)
+			r, err := convrot.QuantizeW4A4(wf, int(s.out), int(s.in), s.group)
 			if err != nil {
 				return fail(fmt.Errorf("%s: %w", s.module, err))
 			}
 			data, scale = r.Packed, r.Scale
 			stats.Int4Layers++
 		} else {
-			r, err := convrot.QuantizeInt8(wf, int(s.out), int(s.in), opt.Group)
+			r, err := convrot.QuantizeInt8(wf, int(s.out), int(s.in), s.group)
 			if err != nil {
 				return fail(fmt.Errorf("%s: %w", s.module, err))
 			}
@@ -355,7 +432,7 @@ func Convert(src, dst string, opt Options) (*Stats, error) {
 			scale = r.Scale
 			stats.Int8Layers++
 		}
-		cq := comfyQuantJSON(s.kind, opt.Group)
+		cq := comfyQuantJSON(s.kind, s.group)
 		for _, part := range []struct {
 			name string
 			data []byte
@@ -395,7 +472,7 @@ func OutputSizes(path string) (map[Mode]int64, error) {
 			return nil, err
 		}
 		for _, s := range steps {
-			for _, t := range outTensors(s, 256) {
+			for _, t := range outTensors(s) {
 				out[mode] += t.Size
 			}
 		}

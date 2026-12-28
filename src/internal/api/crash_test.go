@@ -21,11 +21,16 @@ import (
 func TestMain(m *testing.M) {
 	if i := slices.Index(os.Args, "--listen-port"); i > 0 {
 		http.HandleFunc("/sdcpp/v1/capabilities", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
+		http.HandleFunc("/refuse", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(os.Stderr, "z_image.hpp:867: GGML_ASSERT(txt->ne[1] + img->ne[1] == pe->ne[3]) failed")
+			os.Exit(134)
+		})
 		http.HandleFunc("/die", func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(os.Stderr, "[E] ggml: CUDA error: out of memory")
 			fmt.Fprint(os.Stderr, strings.Repeat("/sdcpp/cuda12/sd-server(+0xc741fb) [0x5618a9b651fb]\n", 200))
 			os.Exit(134)
 		})
+		serveVideo()
 		fmt.Fprintln(os.Stderr, "ggml_cuda_init: found 1 CUDA devices (Total VRAM: 1984 MiB):")
 		fmt.Fprintln(os.Stderr, "  Device 0: NVIDIA GeForce GT 1030, compute capability 6.1, VMM: yes, VRAM: 1984 MiB")
 		fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Args[i+1], nil))
@@ -51,7 +56,11 @@ func TestJobAfterCrash(t *testing.T) {
 		time.Sleep(300 * time.Millisecond) // the log must be closed before the folder is removed
 	}()
 	s := &Server{Engine: e, Client: sdclient.New(e.BaseURL())}
-	for round := 1; round <= 5; round++ {
+	for round := 1; round <= 10; round++ { // the last five: a model that ends the engine on a reference picture
+		path, refused := "/die", round > 5
+		if refused {
+			path = "/refuse"
+		}
 		for i := 0; e.State().Status != "ready"; i++ {
 			if i > 200 {
 				t.Fatalf("round %d, not ready: %+v", round, e.State())
@@ -60,13 +69,14 @@ func TestJobAfterCrash(t *testing.T) {
 		}
 		s.lastJob = fmt.Sprint("job", round)
 		s.crashes, _ = e.Crashes()
-		if r, err := http.Get(e.BaseURL() + "/die"); err == nil {
+		s.refs = refused
+		if r, err := http.Get(e.BaseURL() + path); err == nil {
 			r.Body.Close()
 		}
 		w := httptest.NewRecorder()
 		s.job(w, s.lastJob)
 		var v JobView
-		if json.Unmarshal(w.Body.Bytes(), &v); v.Status != "failed" || !v.OutOfVRAM || !v.Restarted || !v.Crashed {
+		if json.Unmarshal(w.Body.Bytes(), &v); v.Status != "failed" || v.OutOfVRAM == refused || v.Refused != refused || !v.Restarted || !v.Crashed {
 			t.Fatalf("round %d: %d %s", round, w.Code, w.Body)
 		}
 	}

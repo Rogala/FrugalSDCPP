@@ -20,6 +20,7 @@ import (
 	"frugalsdcpp/internal/engine"
 	"frugalsdcpp/internal/hardware"
 	"frugalsdcpp/internal/output"
+	"frugalsdcpp/internal/quant"
 	"frugalsdcpp/internal/sdclient"
 	"frugalsdcpp/internal/sdcpp"
 	"frugalsdcpp/internal/version"
@@ -56,7 +57,8 @@ func runUI(args []string) {
 	apiSrv := startEngine(*config)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", apiSrv)
-	mux.Handle("/", noCache(http.FileServer(http.FS(files)), *dir != ""))
+	mux.Handle("GET /preprocessors/{file}", isolated(http.HandlerFunc(apiSrv.Preprocessor)))
+	mux.Handle("/", isolated(noCache(http.FileServer(http.FS(files)), *dir != "")))
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -80,6 +82,16 @@ func runUI(args []string) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+}
+
+// isolated lets the page use threads in WebAssembly (the nets that make depth and pose maps): browsers allow that only
+// to a page that shuts itself off from other sites.
+func isolated(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // defaultConfig returns config.json in the current folder if it is there, else the one next to the executable,
@@ -163,6 +175,15 @@ func noCache(h http.Handler, on bool) http.Handler {
 	})
 }
 
+// home is the folder of config.json.
+func home(config string) string {
+	p, err := filepath.Abs(config)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(p)
+}
+
 // startEngine reads the config and starts sd-server. Without a config (or with a broken one) the UI still runs
 // and simulates generation; the reason is shown in the UI. With "sd_server": "auto" it picks the build for this
 // PC's graphics card and, if that build is not there yet, waits until the user agrees to download it.
@@ -181,11 +202,18 @@ func startEngine(path string) *api.Server {
 		return &api.Server{Reason: "no engine settings in " + path}
 	}
 	srv := &api.Server{Saver: &output.Saver{Dir: cfg.OutputDir}, ModelDirs: engine.ModelDirs(*cfg), ConfigPath: path,
-		Choice: cfg.Build}
+		Choice: cfg.Build, HomeDir: home(path)}
+	srv.ClearVideos()
 	fmt.Printf("pictures are saved to %s\n", cfg.OutputDir)
+	quant.CacheFile = filepath.Join(filepath.Dir(cfg.LogFile), "model-files.json")
 	if cfg.Build != "" {
 		hw := hardware.Detect()
 		srv.Hardware = &hw
+		for _, n := range sdcpp.Builds { // a newer build downloaded before FrugalSDCPP was closed
+			if _, err := sdcpp.Settle(cfg.SdcppDir, n, 0); err != nil {
+				fmt.Fprintln(os.Stderr, "the new engine is not in place yet, the old one stays:", err)
+			}
+		}
 		b := sdcpp.Choose(hw, cfg.SdcppDir)
 		if cfg.Build != "auto" {
 			b = sdcpp.Builds[cfg.Build]
@@ -195,6 +223,7 @@ func startEngine(path string) *api.Server {
 			offload, tiling := sdcpp.Tuning(srv.GPU)
 			cfg.Offload = cfg.Offload || offload
 			cfg.VAETiling = cfg.VAETiling || tiling
+			cfg.TextOnCPU = srv.GPU != nil && srv.GPU.Small()
 		}
 		cfg.Server = sdcpp.Server(cfg.SdcppDir, b)
 		srv.Build, srv.SdcppDir = &b, cfg.SdcppDir
@@ -219,6 +248,7 @@ func startEngine(path string) *api.Server {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "engine off:", err)
 		srv.Reason = err.Error()
+		srv.Pending = cfg // Settings → Backend can still start another build
 		return srv
 	}
 	fmt.Printf("engine: sd-server starting at %s (log %s)\n", e.BaseURL(), cfg.LogFile)

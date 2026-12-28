@@ -37,6 +37,7 @@ type Build struct {
 	Title  string  // what the UI says
 	Page   string  // where it is published, for people to check
 	Assets []Asset // all are unpacked into the same folder
+	Stamp  string  // patches.stamp of our build (etc/patch-stamp.ps1); empty: the build is not ours
 }
 
 // Size is the download size of the whole build.
@@ -61,7 +62,8 @@ func (b Build) Published() bool {
 // Builds are pinned: the same files on every PC. Our processor and Vulkan builds (with etc/patches) come inside the
 // FrugalSDCPP folder (sdcpp/cpu, sdcpp/vulkan), so a PC without a card or with an AMD card needs no download. Both
 // carry every ggml processor variant (from SSE4.2 to AVX-512, Zen 4) and pick the one for this processor at start.
-// The official CUDA build is downloaded: with the CUDA runtime it is about 1 GB.
+// The CUDA build is downloaded: with the CUDA runtime it is about 1 GB. It is our own too (windowsCUDA, linuxCUDA); the
+// official one below is used on Windows only while ours has no checksum here.
 var Builds = map[string]Build{
 	"cuda12": {Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12)",
 		Page: "https://github.com/leejet/stable-diffusion.cpp/releases/tag/" + Tag,
@@ -78,7 +80,8 @@ const Tag = "master-1282-96eeca1"
 
 const officialURL = "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + Tag + "/"
 
-// Choose picks the build for this PC: CUDA for an NVIDIA card, Vulkan for an AMD card, else the processor.
+// Choose picks the build for this PC: CUDA for an NVIDIA card, Vulkan for an AMD card, else the processor
+// (also for the graphics inside an older Ryzen: hardware.GPU.Small).
 // On Linux CUDA is used when it is in dir (the sdcpp folder); until then NVIDIA cards run on Vulkan, which comes with
 // FrugalSDCPP, and Better offers the CUDA build. So nobody waits for 1 GB before the first picture.
 func Choose(hw hardware.Info, dir string) Build { return choose(hw, dir, runtime.GOOS) }
@@ -94,29 +97,104 @@ func choose(hw hardware.Info, dir, goos string) Build {
 // Better is the build that is faster on this PC than the one Choose picks but has to be downloaded first; nil: none.
 func Better(hw hardware.Info, dir string) *Build {
 	b := best(hw)
-	if b.Name == choose(hw, dir, runtime.GOOS).Name || Installed(dir, b) || !b.Published() {
+	if !b.Published() {
+		return nil
+	}
+	if Installed(dir, b) {
+		if Outdated(dir, b) {
+			return &b
+		}
+		return nil
+	}
+	if b.Name == choose(hw, dir, runtime.GOOS).Name {
 		return nil
 	}
 	return &b
 }
 
+// oldStamps are the builds people may still have: the official one (no stamp) and our earlier ones. A stamp that is not
+// here is a build newer than this program or somebody's own: it is left alone. Add the stamp a new pin replaces.
+var oldStamps = map[string]bool{"": true, "6024016a3261": true}
+
+// Outdated reports whether dir has an older build than the pinned b. Without our patches ControlNet for Anima fails and
+// the lite ControlNets of Z-Image draw a blur.
+func Outdated(dir string, b Build) bool {
+	if b.Stamp == "" || !Installed(dir, b) || Fresh(dir, b) {
+		return false
+	}
+	s, _ := os.ReadFile(filepath.Join(dir, b.Name, "patches.stamp"))
+	stamp := strings.TrimSpace(string(s))
+	return stamp != b.Stamp && oldStamps[stamp]
+}
+
+// newDir holds a downloaded build until the engine that runs from the folder it replaces has stopped.
+func newDir(dir string, b Build) string { return filepath.Join(dir, ".new-"+b.Name) }
+
+// Fresh reports whether a downloaded newer build waits for Settle.
+func Fresh(dir string, b Build) bool {
+	_, err := os.Stat(filepath.Join(newDir(dir, b), exe("sd-server")))
+	return err == nil
+}
+
+// Settle puts a downloaded newer build in the place of the old one; call it when no engine runs from there. Windows may
+// free a stopped program's folder a moment later, so it is tried for wait. On an error the old build stays.
+func Settle(dir string, b Build, wait time.Duration) (bool, error) {
+	final, old := filepath.Join(dir, b.Name), filepath.Join(dir, ".old-"+b.Name)
+	if _, err := os.Stat(final); os.IsNotExist(err) {
+		_ = os.Rename(old, final) // the PC went off in the middle of a swap
+	}
+	if !Fresh(dir, b) {
+		_ = os.RemoveAll(old) // left when the old engine still ran
+		return false, nil
+	}
+	if err := os.RemoveAll(old); err != nil {
+		return false, err
+	}
+	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
+		err := os.Rename(final, old)
+		if err == nil || os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(end) {
+			return false, err
+		}
+	}
+	if err := os.Rename(newDir(dir, b), final); err != nil {
+		return false, errors.Join(err, os.Rename(old, final))
+	}
+	_ = os.RemoveAll(old) // what stays is removed the next time
+	return true, nil
+}
+
 // linuxCUDA is our own build (etc/build-sdcpp-linux.sh, with etc/patches): stable-diffusion.cpp publishes no CUDA
 // build for Linux. It has code for every card from Maxwell (GTX 9xx) to Blackwell (RTX 50xx) and the CUDA runtime.
-var linuxCUDA = Build{Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12, with the FrugalSDCPP patches)",
+var linuxCUDA = Build{Name: "cuda12", Stamp: "3f8aac4e4e27", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12, with the FrugalSDCPP patches)",
 	Page: "https://github.com/Rogala/FrugalSDCPP/releases/tag/" + linuxCUDATag,
 	Assets: []Asset{{"https://github.com/Rogala/FrugalSDCPP/releases/download/" + linuxCUDATag +
-		"/sdcpp-linux-cuda-full-6024016a3261-linux-x64.tar.gz",
-		"23b2dfe4343ff7f075a56cabfbb94954d2cc127d92b1062f130c6c39547751cd", 978921963}}}
+		"/sdcpp-linux-cuda-full-3f8aac4e4e27-linux-x64.tar.gz",
+		"fe9f163eee9f879b65cac4816be33d20a977025e2970f2f34f827c71a992ceaa", 978960799}}}
+
+// windowsCUDA is our own build (etc/build-sdcpp.ps1 -Backend cuda -CudaArch all) for the same cards, with the CUDA and
+// Visual C++ runtimes. To switch to a new build, change the tag, the stamp, the name, the size and the SHA-256.
+var windowsCUDA = Build{Name: "cuda12", Stamp: "3f8aac4e4e27", Title: linuxCUDA.Title,
+	Page: "https://github.com/Rogala/FrugalSDCPP/releases/tag/" + windowsCUDATag,
+	Assets: []Asset{{"https://github.com/Rogala/FrugalSDCPP/releases/download/" + windowsCUDATag +
+		"/sdcpp-cuda-3f8aac4e4e27-win-x64.zip",
+		"98da6cdf2c1a0ec5019dd59a8990ed4f438dc1adbc2f2723364fbe5c3c6db404", 934719848}}}
+
+const windowsCUDATag = "windows-cuda-3f8aac4e4e27"
 
 // linuxCUDATag is a release of its own, so that new versions of FrugalSDCPP can go on using the same 1 GB archive.
-const linuxCUDATag = "linux-cuda-6024016a3261"
+const linuxCUDATag = "linux-cuda-3f8aac4e4e27"
 
 func init() {
-	if runtime.GOOS == "windows" {
-		return // the CUDA archives in Builds are for Windows
-	}
 	b := linuxCUDA
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+	if runtime.GOOS == "windows" {
+		if b = windowsCUDA; !b.Published() {
+			return // the official build
+		}
+	}
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || runtime.GOARCH != "amd64" {
 		b.Assets = nil
 	} else if u := os.Getenv("FRUGALSDCPP_CUDA_URL"); u != "" {
 		// To test the download before the archive is public; the size and the checksum stay the same.
@@ -132,7 +210,9 @@ func best(hw hardware.Info) Build {
 		if g.Vendor == "nvidia" && (g.Compute == 0 || g.Compute >= 5) && !g.OldDriver() {
 			return Builds["cuda12"]
 		}
-		return Builds["vulkan"]
+		if !g.Small() {
+			return Builds["vulkan"]
+		}
 	}
 	return Builds["cpu"]
 }
@@ -196,7 +276,12 @@ func (d *Downloader) Begin(total int64) bool {
 // Fetch downloads build b into dir/<name>/; call it after Begin. Partial files are kept in dir/.download/ and
 // the folder appears only when everything is checked and unpacked.
 func (d *Downloader) Fetch(ctx context.Context, dir string, b Build) error {
-	err := d.fetch(ctx, dir, b)
+	return d.Do(func() error { return d.fetch(ctx, dir, b) })
+}
+
+// Do runs a download that Begin has marked as started and keeps how it ended.
+func (d *Downloader) Do(job func() error) error {
+	err := job()
 	d.set(func(p *Progress) {
 		if err != nil {
 			p.State, p.Error = "failed", err.Error()
@@ -239,6 +324,14 @@ func (d *Downloader) fetch(ctx context.Context, dir string, b Build) error {
 		return errors.New("the archive has no sd-server")
 	}
 	final := filepath.Join(dir, b.Name)
+	if Installed(dir, b) { // an engine may run from it: Settle swaps them later
+		// The old one is deleted then, so the new one must show first that it starts on this PC (an antivirus, a missing library).
+		if Describe(filepath.Join(unpack, exe("sd-server")), b.Name).Version == "" {
+			_ = os.RemoveAll(unpack)
+			return errors.New("the new engine does not start on this PC, the old one stays")
+		}
+		final = newDir(dir, b)
+	}
 	if err := os.RemoveAll(final); err != nil {
 		return err
 	}
@@ -247,6 +340,11 @@ func (d *Downloader) fetch(ctx context.Context, dir string, b Build) error {
 	}
 	os.Remove(tmp) // only if empty: a half-done download of another build stays
 	return nil
+}
+
+// Get downloads one file and checks it.
+func (d *Downloader) Get(ctx context.Context, a Asset, path string) error {
+	return d.download(ctx, a, path, 0)
 }
 
 // download writes a to path, checking its size and SHA-256; a file already there and correct is kept.

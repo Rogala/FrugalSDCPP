@@ -58,6 +58,19 @@ func TestBestGPU(t *testing.T) {
 	if g := (Info{GPUs: []GPU{{Vendor: "intel"}}}).BestGPU(); g != nil {
 		t.Fatalf("an Intel chip was picked: %+v", g)
 	}
+	for name, small := range map[string]bool{"AMD Radeon(TM) Graphics": true, "AMD Radeon(TM) Vega 8 Graphics": true, "AMD Radeon(TM) RX Vega 10 Graphics": true,
+		"AMD Radeon 780M Graphics": false, "AMD Radeon(TM) 680M": false, "AMD Radeon RX 6600": false, "Radeon RX Vega 56": false, "AMD Radeon": false} {
+		if g := (GPU{Name: name, Vendor: "amd"}); g.Small() != small {
+			t.Errorf("%s: small = %v", name, !small)
+		}
+	}
+	if !(GPU{Name: "AMD Radeon", Vendor: "amd", VRAMMB: 512}).Small() || (GPU{Name: "AMD Radeon", Vendor: "amd", VRAMMB: 8192}).Small() {
+		t.Error("Linux: 512 MB is the graphics inside the processor, 8 GB is a card")
+	}
+	laptop := Info{GPUs: []GPU{{Name: "AMD Radeon(TM) Graphics", Vendor: "amd", VRAMMB: 4096}, {Name: "AMD Radeon RX 6500M", Vendor: "amd", VRAMMB: 4096}}}
+	if g := laptop.BestGPU(); g.Name != "AMD Radeon RX 6500M" {
+		t.Errorf("best = %+v, want the card", g)
+	}
 	if v := vendorOf("Radeon RX 6600", "Advanced Micro Devices, Inc."); v != "amd" {
 		t.Fatal(v)
 	}
@@ -91,5 +104,15 @@ func TestDRMCards(t *testing.T) {
 	got := drmCards(dir)
 	if len(got) != 2 || got[0].Vendor != "intel" || got[1].Vendor != "amd" || got[1].VRAMMB != 8176 {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// With an RTX 5060 for the work and a GT 1030 for the screen sd-server is shown only the first, whatever their order.
+func TestMainCard(t *testing.T) {
+	for csv, want := range map[string]string{
+		"GPU-aa, 2048\nGPU-bb, 8151\n": "GPU-bb", "GPU-bb, 8151\r\nGPU-aa, 2048\r\n": "GPU-bb", "GPU-aa, 2048\n": "", "": "", "No devices were found": ""} {
+		if got := mainCard(csv); got != want {
+			t.Errorf("%q: %q, want %q", csv, got, want)
+		}
 	}
 }

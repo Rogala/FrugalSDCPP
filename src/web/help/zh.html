@@ -1,0 +1,306 @@
+<h2 id="start">一步一步做出第一张图</h2>
+<ol>
+  <li><b>准备文件。</b>做一张图需要三个文件：负责画图的模型、读懂文字的 text encoder，以及把结果变成图片的 VAE。在 [[Model]] 区块中点击 [[Where to get…]]：程序会列出文件名并给出官方页面的链接。它从不自行下载模型。</li>
+  <li><b>把文件放进各自的文件夹，</b>都在 <code>models</code> 里面（见下一章），然后点击顶部的 [[Rescan models]]。</li>
+  <li><b>选择模型：</b>在 [[Diffusion model]] 这一行选择。text encoder、VAE、步数和其他设置会自动填好。每个文件旁边的绿色 ✓ 表示它已就位。</li>
+  <li><b>给电脑做一次测试：</b>点击 [[Check this PC]]。最多 3 分钟，它会找出适合您电脑的模型格式和图片尺寸。请先关闭其他程序，否则结果不准确。</li>
+  <li><b>写下您想看到的内容，</b>然后点击 [[Start]]。第一张图比较慢，因为要从硬盘读取模型。</li>
+</ol>
+<p>图片会自动保存到 <code>outputs</code>，每天一个文件夹。[[Skip]] 结束当前图片并继续下一张，[[Stop]] 取消全部。所有工作都在您的电脑上完成，文字和图片不会发送到任何地方。</p>
+<p>入门推荐：Z-Image Turbo 适合照片和各类图片，Anima Turbo 适合动漫，FLUX.2 klein 4B 适合修改自己的照片。</p>
+
+<h2 id="files">模型文件和文件夹</h2>
+<table>
+  <tr><th>models 里的文件夹</th><th>放什么</th></tr>
+  <tr><td><code>diffusion_models</code></td><td>画图的模型，以及用于放大的 SeedVR2 和 RelayVSR。</td></tr>
+  <tr><td><code>text_encoders</code></td><td>text encoder：Qwen、T5、CLIP 等。每个模型都需要自己对应的那个。</td></tr>
+  <tr><td><code>vae</code></td><td>VAE 文件，以及用于实时预览的小型 TAE 文件。</td></tr>
+  <tr><td><code>loras</code></td><td>LoRA：小型附加文件，教会模型某种风格、某个角色或更快的画法。</td></tr>
+  <tr><td><code>controlnet</code></td><td>ControlNet 文件，供需要它的模型使用。</td></tr>
+  <tr><td><code>preprocessors</code></td><td>用照片生成深度图和姿势图的小文件。</td></tr>
+  <tr><td><code>upscale_models</code></td><td>用于放大图片的 ESRGAN 和 MoSR 文件。</td></tr>
+</table>
+<ul>
+  <li><b>可用的文件：</b><code>.safetensors</code>，格式为 fp8、fp16、bf16、int8 和 int4。<code>.pth</code> 只在 <code>upscale_models</code> 中读取。不支持 GGUF 文件。</li>
+  <li><b>可以使用子文件夹。</b>列表按硬盘上的实际样子显示文件夹，您可以随意整理。</li>
+  <li><b>文件名不重要，</b>程序根据文件内容识别模型。只是如果官方名称中有 <code>turbo</code>、<code>edit</code> 或 <code>tile</code>，请保留这些词：这类文件的内部结构与不带该词的文件相同。程序不确定时会询问：[[Which model?]]</li>
+  <li><b>ComfyUI 的模型</b>不必复制：把它的文件夹写到 [[Settings]] 的 [[Folders]] 中即可。</li>
+  <li><b>程序不认识的模型</b>也可能可用，只要 stable-diffusion.cpp 能读取。请自己选择它的 encoder 和 VAE，并按作者的建议设置步数和 CFG。</li>
+  <li><b>许可证各不相同。</b>有些模型不能用于商业用途。请在模型页面上阅读许可证。</li>
+</ul>
+
+<h2 id="window">窗口中各部分的作用</h2>
+<ul>
+  <li><b>顶部的一行</b>是唯一显示消息的地方。红色：有东西不工作。黄色：能工作，但请注意。蓝色：程序正忙。绿色：就绪。点击这一行可以看到完整消息。</li>
+  <li><b>大区域</b>显示图片。点击图片可铺满整个窗口。鼠标右键打开菜单：放大查看、复制、保存副本、放大图片。</li>
+  <li><b>下方的一条</b>是最近的图片。把鼠标移到某张图上会出现按钮：[[To input]] 把它送到修改图片的模式，[[Reuse]] 取回它的提示词和 seed，[[Enlarge]] 在 [[Upscale]] 中打开它。</li>
+  <li><b>[[Gallery]]</b> 打开所有已保存的图片。按钮上的数字是今天、本月和今年制作的图片数量。</li>
+  <li><b>侧边面板</b>分三部分：上面是模式，然后是模型，再下面是该模式的标签页。[[Basics]] 中有尺寸、图片数量和 seed，[[Styles]] 中有现成的风格。</li>
+  <li><b>面板上的三个小按钮</b>可以把它移到另一侧、在单独的窗口中打开（有两个屏幕时很方便）或收起。</li>
+  <li><b>提示词下面的一行</b>显示您的处理器、内存、显卡以及制作图片的引擎。</li>
+</ul>
+
+<h2 id="modes">各个模式的作用</h2>
+<p>您只会看到所选模型支持的模式。如果缺少某个模式，请换一个模型。</p>
+<h3>[[Image/Video]]</h3>
+<p>使用图片模型时，根据文字制作新图片；使用视频模型时，制作视频。在 [[Basics]] 标签页中选择宽高比和尺寸。</p>
+<h3>[[IMG2IMG]]</h3>
+<p>按您的描述重画整张图片。请描述您想得到的图片，而不是要做的改动。[[Strength]] 决定保留多少原图：</p>
+<table>
+  <tr><th>强度</th><th>得到什么</th></tr>
+  <tr><td>0.1–0.6</td><td>几乎是同一张图，只有小改动</td></tr>
+  <tr><td>0.75–0.8</td><td>构图相同，内容更新；适合作为起点</td></tr>
+  <tr><td>0.9–1</td><td>几乎是一张新图</td></tr>
+</table>
+<p>这些数值来自 Turbo 模型，其他模型可能需要稍低一些。</p>
+<h3>[[Edit]]</h3>
+<p>按指令修改图片，其余部分保留。写下要做什么：<i>改成晴天</i>、<i>把猫换成狗</i>、<i>去掉墙上的文字</i>。一次只改一两处，比列一长串更准确。模型会重新画整张图，所以极小的细节可能会有变化。</p>
+<h3>[[Inpaint]]</h3>
+<p>只重画您涂抹的部分。涂抹范围要比物体稍大一些，然后描述整张图最终的样子，包括新的部分。[[Denoise]] 初始为 0.8：越低保留原内容越多，1 则完全重画。[[Invert]] 互换已涂和未涂的区域：涂抹人物后反转，重画的就是背景。[[Full screen]] 打开大编辑器，便于精细操作。</p>
+<h3>[[Outpaint]]</h3>
+<p>在图片边缘之外继续画。勾选方向，并设置 [[Extend by]]，范围为 64 到 512 像素。虚线框是原图。请描述整张图，包括边缘处应出现的内容。分几次小幅扩展比一次大幅扩展效果更好。</p>
+<h3>[[ControlNet]]</h3>
+<p>从一张图中取出轮廓、姿势或深度，并据此画一张新图。下面有专门的一章。</p>
+<h3>[[Upscale]]</h3>
+<p>放大图片或视频。下面也有专门的章节。</p>
+
+<h2 id="prompt">怎样写提示词</h2>
+<p>请写完整的句子，就像向看不见照片的人描述它。用英语最稳妥：所有模型都学过英语，只有部分模型熟悉其他语言。</p>
+<ul>
+  <li><b>按这个顺序描述：</b>是什么类型的图、画面中有谁或什么、在做什么、在哪里、光线、氛围。</li>
+  <li><b>不好：</b><i>cat, beautiful, 4k, masterpiece</i>。</li>
+  <li><b>好：</b><i>A photo of a ginger cat asleep on a wooden windowsill. Morning sun from the left, a rainy street outside, soft shadows.</i></li>
+  <li><b>图中的文字</b>要放在引号里：<i>a shop sign that says "BAKERY"</i>。短单词效果最好，而且并非每个模型都会写字。</li>
+  <li><b>动漫模型，</b>例如 Anima，也能理解一串短标签：<i>1girl, silver hair, school uniform, cherry blossoms</i>。</li>
+  <li><b>写应该有什么，</b>而不是不该有什么：<i>空荡的街道</i>比<i>没有人的街道</i>效果更好。</li>
+</ul>
+<p>[[Negative prompt]] 列出要避免的内容。它只在 CFG 大于 1 时有效，所以使用 Turbo 模型时该栏是关闭的。</p>
+<p>[[Styles]] 会加入现成的词语来营造某种效果：摄影、绘画、素描等。可以同时选择多个。[[Final prompt]] 显示模型收到的确切文字。</p>
+
+<h2 id="size">尺寸、图片数量和 seed</h2>
+<ul>
+  <li>[[Shape]] 是宽高比，从 1:1 到 21:9。旁边的按钮把图片变为竖向。</li>
+  <li>[[Size]] 表示图片有多大：1024 表示像素数与 1024×1024 相同，与宽高比无关。您可以在下面输入确切的宽度和高度，它们会取整到模型能画的数值。</li>
+  <li><b>时间随面积增长：</b>1024 的像素是 512 的四倍，所需时间约为四到五倍。先用 512 或 768 尝试想法，再把最好的做成大图。</li>
+  <li><b>在 [[IMG2IMG]] 和 [[Edit]] 中，</b>宽高比取自您的图片。大照片会自动缩小到下方所选的尺寸。</li>
+  <li>[[Images]] 是连续制作的图片数量，最多 32 张。每张都有自己的 seed。</li>
+</ul>
+<p>[[Seed]] 是图片生成的起始数字。相同的 seed 加上相同的提示词、模型和设置会得到相同的图片。旁边的列表决定每张图之后这个数字如何变化：</p>
+<table>
+  <tr><th>选项</th><th>何时有用</th></tr>
+  <tr><td>[[random]]</td><td>每张图都不同。用来寻找灵感。</td></tr>
+  <tr><td>[[fixed]]</td><td>数字不变。只改一个词或一项设置，就能看清它的确切作用。</td></tr>
+  <tr><td>+1, −1</td><td>下一个或上一个数字。用来按顺序浏览各种变化。</td></tr>
+</table>
+
+<h2 id="pictures">同时使用多张图片</h2>
+<p>[[IMG2IMG]] 和 [[Edit]] 的格子数等于所选模型能接受的图片数：1、2 或 4。一张总是足够，其余可以留空。</p>
+<ul>
+  <li><b>用编号称呼它们：</b><i>给图片 1 中的人穿上图片 2 中的外套</i>、<i>把图片 3 中的灯放到图片 1 的桌子上</i>。</li>
+  <li><b>在 [[Edit]] 中，</b>所有图片都是新图的素材。结果的宽高比与图片 1 相同。</li>
+  <li><b>在 [[IMG2IMG]] 中，</b>重画的是图片 1，其他图片供模型参考。</li>
+  <li><b>每多一张图片</b>都会占用更多时间和内存。内存不够时，请选择更小的 [[Size]] 或减少图片。</li>
+</ul>
+
+<h2 id="controlnet">ControlNet：用图片作引导</h2>
+<ol>
+  <li>把任意图片拖到区域中。</li>
+  <li>选择要从中取用什么。程序会生成一张引导图，例如轮廓图，并在开始前显示出来。</li>
+  <li>描述新图片，然后点击 [[Start]]。</li>
+</ol>
+<table>
+  <tr><th>类型</th><th>保留什么，适合做什么</th></tr>
+  <tr><td>Canny</td><td>清晰的轮廓。适合必须吻合外形的物体、标志和建筑。</td></tr>
+  <tr><td>Soft edge</td><td>柔和的轮廓。适合人像、动物和自然；给模型更多自由。</td></tr>
+  <tr><td>Lineart</td><td>干净的线条。适合给线稿上色。</td></tr>
+  <tr><td>Scribble</td><td>粗略的线条。适合把随手草图变成图片。</td></tr>
+  <tr><td>MLSD</td><td>只有直线。适合房间和房屋。</td></tr>
+  <tr><td>Depth</td><td>哪里近、哪里远。适合在同一空间里放入别的东西。</td></tr>
+  <tr><td>Pose</td><td>人物的姿势，不包括衣服、面孔和背景。</td></tr>
+  <tr><td>Gray</td><td>明暗关系。适合重新上色，也包括黑白老照片。</td></tr>
+  <tr><td>Tile</td><td>整张图片。适合为模糊的图片增加细节。</td></tr>
+</table>
+<ul>
+  <li>[[Strength]] 初始约为 0.7。如果模型不按引导图画，请调高；如果画面僵硬或发脏，请调低。</li>
+  <li><b>如果您已有引导图，请勾选 [[This picture is a ready map]]，</b>例如黑底白线的图片。</li>
+  <li><b>只显示适用于您的模型的类型。</b>有些模型需要 <code>models/controlnet</code> 中的文件，有些不需要文件也能按引导图画。</li>
+  <li><b>Depth 和 Pose</b> 需要在 <code>models/preprocessors</code> 中放入额外的小文件。标签页上有链接。</li>
+</ul>
+
+<h2 id="upscale">放大图片</h2>
+<p>在完成的图片上点击 [[Enlarge]]，或把自己的图片拖到 [[Upscale]] 标签页。选择用于放大的文件，再选 ×2 或 ×4，然后点击 [[Start]]。移动结果上的分界线可以比较前后效果。结果的长边最多 4096 像素。</p>
+<table>
+  <tr><th>模型</th><th>何时使用</th></tr>
+  <tr><td>RealESRGAN x4plus</td><td>照片，包括质量差的。速度快，随程序附带。</td></tr>
+  <tr><td>RealESRGAN anime 6B</td><td>绘画和动漫。速度快，随程序附带。</td></tr>
+  <tr><td>4xNomos2 MoSR</td><td>干净、质量好的照片。速度快，随程序附带。</td></tr>
+  <tr><td>SeedVR2</td><td>重新画出小细节：头发、皮肤、布料。慢得多，也需要更多内存。</td></tr>
+  <tr><td>RelayVSR</td><td>重新画出细节，仅 ×2。视频用的就是它。</td></tr>
+</table>
+<p>SeedVR2 和 RelayVSR 需要各自的 VAE，放在 <code>models/vae</code> 中，会自动选用。它们添加的细节是推测出来的，所以很小的脸可能会略有变化。</p>
+
+<h2 id="makevideo">制作视频</h2>
+<p>选择能制作视频的模型（LTX-2.3 或 Wan 2.2 5B），[[Image/Video]] 标签页就会切换为视频。LTX-2.3 需要五个文件：模型本身，放在 <code>text_encoders</code> 里的文本编码器 Gemma 3 12B 和 text projection，以及放在 <code>vae</code> 里的视频 VAE 和音频 VAE。Wan 2.2 5B 适合内存较小的电脑：画质较低，只需三个文件：模型本身、文本编码器 UMT5-XXL 和 Wan 2.2 的 VAE。把它的 Turbo LoRA 放入 <code>loras</code> 后，只需 4 步而不是 30 步即可制作视频；它没有最后一张图片、声音和放大器。两者都需要 FFmpeg。程序会自动填入合适的文件；在 [[Model]] 区块里，每个文件（包括放大器）都可以自己选择。</p>
+<ol>
+  <li><b>用英语描述场景：</b>能看到什么，谁在怎样移动，镜头怎样运动，能听到什么声音。</li>
+  <li><b>可以添加图片。</b>视频从 [[First picture]] 开始，到 [[Last picture]] 结束。两者都可以留空，这时只根据文字制作视频。</li>
+  <li>选择 [[Length]]、[[Shape]] 和 [[Size]]。</li>
+  <li>按 [[Start]]。完成的 MP4 保存在 <code>outputs</code> 中，并在窗口里打开。</li>
+</ol>
+<ul>
+  <li><b>先从小的开始：</b>1–2 秒和最小的尺寸。完成第一个视频后，程序就知道下一个需要多久。</li>
+  <li><b>时间和内存</b>会随时长和尺寸增加。内存不足时，请减小其中之一。</li>
+  <li><b>720p 及以上的清晰视频：</b>保持 [[Upscaler]] 开启。模型先生成较小的视频，再自行放大并完成。×2 更快；×1.5 从较大的视频开始，大约多花三分之一的时间。放大器文件放在 <code>models/latent_upscale_models</code>；如果缺少，[[Where to get…]] 会显示页面。</li>
+  <li><b>VAE</b>（Wan 2.2 5B）：[[Fast]] 借助一个小的附加文件，视频可快数倍完成；[[Exact]] 在视频从图片开始时更清晰。</li>
+  <li>[[Sound]]：模型会连同画面一起生成声音。关闭后保存无声视频。</li>
+  <li><b>可以关闭页面：</b>视频仍会制作并保存。只需让程序本身保持运行。</li>
+  <li><b>小视频之后可以放大：</b>[[Upscale]] 的 [[Video]] 选项卡。</li>
+</ul>
+
+<h2 id="video">处理视频</h2>
+<p>[[Upscale]] 中的 [[Video]] 标签页可以放大视频，也可以只剪切。它需要免费程序 FFmpeg：FrugalSDCPP 会在您的电脑上查找它，或提供下载。</p>
+<ol>
+  <li>把视频拖到区域中，点击即可播放。</li>
+  <li><b>选择片段：</b>拖动两个滑块，在 [[From]] 和 [[To]] 中输入时间，或在播放到合适的时刻点击 [[From here]] 和 [[To here]]。</li>
+  <li><b>选择模型。</b>RelayVSR 用于放大。选择 [[No model]] 时只改变片段、速度、帧数和声音，几秒即可完成。</li>
+  <li>点击 [[Start]]。完成的 MP4 保存到 <code>outputs</code>。</li>
+</ol>
+<ul>
+  <li><b>先试两秒。</b>一开始选中的是整段视频，没有强劲的显卡可能需要几个小时。处理完前 16 帧后，程序会显示还需要多久。</li>
+  <li>[[Size]]：×1 保持尺寸并清理模糊或压缩过度的视频，×1.5 / ×2 放大。结果的长边最多 1920 像素。</li>
+  <li>[[Speed]]：×0.5 是慢动作，×2 是两倍速度。</li>
+  <li><b>FPS</b> 是每秒帧数。帧数越多越流畅；缺少的帧由相邻帧推算，所以快速运动可能会拖影。</li>
+  <li>[[Sound]] 可以保留或去除。[[Sound as a file]] 把声音单独保存为 MP3、M4A、WAV 或 FLAC。</li>
+  <li>[[Stop]] 会保留已完成的部分。</li>
+</ul>
+
+<h2 id="model">步数、CFG、Sampler 和 LoRA</h2>
+<p>这些设置会根据作者的建议和我们的测试为每个模型自动填好。不确定时请不要改动。您的更改会为该模型记住。</p>
+<ul>
+  <li>[[Speed]]：[[Fast]] 是仍能得到好图的最少步数，[[Normal]] 是最佳步数。</li>
+  <li>[[Steps]] 是模型改进图片的次数。步数加倍，时间也加倍。Turbo 模型需要 4–8 步，完整模型需要 20–50 步。超过建议值很少有帮助。</li>
+  <li><b>CFG</b> 是模型遵循提示词的严格程度。Turbo 模型必须是 1。完整模型一般用 3–5：越低越自由，太高则颜色生硬。大于 1 时，每一步的时间加倍。</li>
+  <li><b>Sampler</b> 是计算各步的方法。<code>euler</code> 适合所有模型。其他的会改变小细节，也可能不适合该模型。</li>
+  <li><b>Scheduler</b> 决定工作如何分配到各步。选错可能会留下斑点或噪点：这时请改回原来的设置。</li>
+</ul>
+<h3>LoRA</h3>
+<ul>
+  <li><b>最多同时三个，</b>每个都有开关和 [[Weight]]。从 1 开始；如果效果太强或破坏画面，试试 0.6–0.8。</li>
+  <li><b>LoRA 必须是为同一个模型制作的。</b>其他模型的 LoRA 要么无效，要么会破坏画面。</li>
+  <li><b>触发词：</b>许多 LoRA 只有在提示词中包含特定词语时才起作用。该词写在 LoRA 的页面上。</li>
+  <li><b>加速 LoRA</b> 能让慢的模型用 4–8 步完成画图。如果 [[Fast]] 或 [[Normal]] 需要它，而它就在文件夹中，就会自动启用。</li>
+</ul>
+
+<h2 id="speed">怎样更快</h2>
+<p>设置下方的时间是一张图的估计值。在您的电脑上做过几张图后就会变准。如果有更快的方法，旁边会出现 [[Faster]] 链接。</p>
+<ol>
+  <li><b>选择更小的尺寸。</b>这最有效：用 768 代替 1024，速度几乎快一倍。</li>
+  <li><b>选择 Turbo 模型。</b>它只需 4–8 步，而不是 20–50 步。</li>
+  <li><b>选择更小的格式，</b>即 int4 或 mixed，如果模型放不进显卡的显存。</li>
+  <li><b>如果有 NVIDIA 显卡，</b>请在程序提供时接受 CUDA 引擎（约 1 GB，只需一次）。在我们的 GT 1030 上，一张图用了 109 秒，而不是 153 秒。</li>
+  <li><b>关闭不需要的浏览器标签页和程序：</b>空闲内存非常重要。笔记本电脑请接上充电器。</li>
+</ol>
+<p>比显存更大的模型也能运行：其余部分留在电脑内存中，只是更慢。供参考：用 Z-Image Turbo int4 做 512×512 的图，仅靠 i3-12100 处理器约需 2 分钟。</p>
+
+<h2 id="quant">量化：更小的模型</h2>
+<p>官方模型对家用电脑来说往往太大。[[Quantization]] 会制作一个占用更少内存的小副本。原文件保持不变，而且只需做一次。</p>
+<table>
+  <tr><th>格式</th><th>何时使用</th></tr>
+  <tr><td>int8</td><td>大小减半，画面几乎相同。内存放得下时的首选。</td></tr>
+  <tr><td>mixed</td><td>大小为三分之一，质量接近 int8。适合 int8 稍微偏大的情况。</td></tr>
+  <tr><td>int4</td><td>大小为四分之一，会损失一些小细节。适合内存小的电脑；在 2–4 GB 的显卡上通常最快。</td></tr>
+</table>
+<p>例如，Z-Image Turbo 的 bf16 为 12.3 GB，int8 为 6.2，mixed 为 4.2，int4 为 3.1。</p>
+<ol>
+  <li>点击顶部的 [[Quantization]]，选择官方文件（bf16、fp16 或 fp8）。[[Choose a file from another folder…]] 可以打开其他任何磁盘，不会复制任何内容。</li>
+  <li>选择格式。每个按钮上都写着新文件的大小。</li>
+  <li>点击 [[Start]]。新文件保存到 <code>models</code>，并出现在列表中。</li>
+</ol>
+<ul>
+  <li><b>text encoder 也可以缩小，</b>而且它们往往比模型本身还大。对它们来说 int8 更稳妥。</li>
+  <li><b>已经缩小的文件不能再次缩小。</b>请始终从官方文件开始。</li>
+  <li><b>[[Compare]] 标签页</b>显示新文件与原文件有多接近。不用它也可以。</li>
+  <li><b>[[Expert options]]</b> 供制作模型的人使用。请保持原样。</li>
+</ul>
+
+<h2 id="gallery">图库和已保存的图片</h2>
+<ul>
+  <li><b>[[Gallery]]</b> 按年、月、日显示所有图片和视频。</li>
+  <li><b>打开一张图片</b>可以看到它的提示词、模型、seed 和其他设置。</li>
+  <li>[[Use these settings]] 把这些设置放回各栏，便于重做这张图或稍作修改。</li>
+  <li>[[To input]] 把图片用于修改，[[Save a copy]] 保存到您选择的位置。</li>
+  <li><b>在硬盘上，</b>图片位于 <code>outputs</code>，每天一个文件夹。提示词和设置写在 PNG 文件内部：把文件发给别人时请记住这一点。</li>
+  <li><b>这里不能删除任何东西，</b>所以不会误删。请直接在文件夹中删除文件。</li>
+</ul>
+
+<h2 id="settings">逐项说明设置</h2>
+<ul>
+  <li>[[Test of this PC]]：更换显卡或增加内存后请重新测试。</li>
+  <li>[[Backend]]：用什么来制作图片。CUDA 用于 NVIDIA 显卡，Vulkan 用于任何显卡，CPU 是只用处理器。[[Auto (recommended)]] 会选择可用的最佳方式。</li>
+  <li>[[CPU threads]]：请留空。较小的数字会给其他程序留出性能，但制图更慢。</li>
+  <li><b>VAE tiling</b> 把最后一步分块完成。占用内存更少，但稍慢。如果程序总在图片快完成时出错，请开启它。</li>
+  <li>[[Live preview while generating]] 在制作过程中显示图片。[[Preview decoder]]：内置的较粗略但不花时间，TAE 文件更清晰，VAE 准确但慢。</li>
+  <li>[[Dock]]：面板的位置。</li>
+  <li>[[Folders]]：查找模型的其他位置，每行一个，例如 <code>D:\ComfyUI\models</code>。那里的文件不会被复制或更改。</li>
+  <li>[[Language]]：界面的语言。帮助在上方有自己的语言按钮。主题和文字大小在顶栏中。</li>
+</ul>
+
+<h2 id="docker">另一台电脑、手机、Docker</h2>
+<h3>从家中的其他设备使用</h3>
+<ol>
+  <li>启动程序时，在程序名后加上 <code>ui -addr 0.0.0.0:7650</code>。</li>
+  <li>在其他设备上打开 <code>http://电脑的地址:7650</code>。所有工作仍在这台电脑上完成。</li>
+</ol>
+<p><b>没有密码。</b>网络中的每个人都能制作图片并查看图库，所以切勿把这个地址开放到互联网。要在其他设备上复制图片，请使用其浏览器的菜单。</p>
+<h3>Docker</h3>
+<ul>
+  <li><b>文件夹是同一个：</b>把模型放进您电脑上的 <code>models</code> 文件夹，图片出现在 <code>outputs</code> 中。</li>
+  <li><b>程序只能看到提供给它的文件夹。</b>要使用其他位置的模型，请在 <code>docker run</code> 中加入 <code>-v /模型路径:/more</code>，并在 [[Settings]] 的 [[Folders]] 中写入 <code>/more</code>。</li>
+  <li><b>NVIDIA 显卡</b>需要 <code>--runtime nvidia --gpus all</code>，AMD 显卡需要 <code>--device /dev/dri</code>。没有这些参数时由处理器工作。完整命令见 <code>README.md</code>。</li>
+</ul>
+
+<h2 id="problems">出现问题时</h2>
+<table>
+  <tr><th>现象</th><th>怎么办</th></tr>
+  <tr><td>列表中没有该模型</td><td>请确认文件是 <code>.safetensors</code>，已完整下载，并位于 <code>models/diffusion_models</code>。然后点击 [[Rescan models]]。</td></tr>
+  <tr><td>文件旁边有 ✗</td><td>文件夹中没有该文件。点击 [[Where to get…]]。</td></tr>
+  <tr><td>[[Convert this file to int8 first]]</td><td>引擎无法读取这种文件。打开 [[Quantization]]，用它制作 int8 文件，新文件会自动选用。</td></tr>
+  <tr><td>内存不足</td><td>关闭其他程序，选择更小的尺寸，再换用 int4 模型和 int8 的 text encoder。</td></tr>
+  <tr><td>在最后一刻出错</td><td>VAE 的内存不够。请在 [[Settings]] 中开启 VAE tiling，或选择更小的尺寸。</td></tr>
+  <tr><td>显卡出错</td><td>请同意改用处理器制作：较慢，但在任何电脑上都能运行。之后更新显卡驱动。</td></tr>
+  <tr><td>没有使用显卡</td><td>更新显卡驱动。在 [[Settings]] 中把 [[Backend]] 设为 [[Auto (recommended)]]。</td></tr>
+  <tr><td>图片是噪点或只有一种颜色</td><td>encoder、VAE 或 LoRA 属于其他模型。关闭 LoRA 并重新选择模型。</td></tr>
+  <tr><td>颜色生硬、画面发脏</td><td>把 CFG 改回来：Turbo 模型为 1。降低 LoRA 的权重或 ControlNet 的强度。</td></tr>
+  <tr><td>模糊、细节少</td><td>选择 [[Normal]] 而不是 [[Fast]]，尺寸选 1024。</td></tr>
+  <tr><td>多余的手指、奇怪的脸</td><td>换一个 seed，或用 [[Inpaint]] 修复该处。</td></tr>
+  <tr><td>模型不理会文字</td><td>写得短一些，用英语，把最重要的放在前面。</td></tr>
+  <tr><td>页面没有响应</td><td>程序已关闭。请重新启动 FrugalSDCPP，页面会自动连接。</td></tr>
+  <tr><td>都没有用</td><td>点击提示词下方的 [[Report a problem]]。发送前您能看到全部内容。引擎日志是 <code>logs/sd-server.log</code>。</td></tr>
+</table>
+
+<h2 id="keys">键盘</h2>
+<table>
+  <tr><th>按键</th><th>作用</th></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>光标在提示词中时：开始</td></tr>
+  <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>大图打开时：相邻的图片</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>关闭大图、窗口、帮助或设置</td></tr>
+  <tr><td><kbd>B</kbd> / <kbd>E</kbd></td><td>全屏蒙版编辑器中的画笔和橡皮擦</td></tr>
+  <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>同一编辑器中：缩小和放大画笔</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>同一编辑器中：撤销上一笔</td></tr>
+</table>
+
+<h2 id="words">小词典</h2>
+<table>
+  <tr><th>词语</th><th>含义</th></tr>
+  <tr><td>提示词</td><td>您对图片的描述。</td></tr>
+  <tr><td>Diffusion model</td><td>主文件：从噪点开始，一步一步画出图片。</td></tr>
+  <tr><td>Text encoder</td><td>把您的文字变成模型能理解的数字。</td></tr>
+  <tr><td>VAE</td><td>把模型的工作结果变成可见的图片，也可以反过来。</td></tr>
+  <tr><td>TAE</td><td>极小的 VAE：快但不够精确，用于预览。</td></tr>
+  <tr><td>Turbo、distilled</td><td>学会用很少步数画图的模型。速度快，但图片变化较少。</td></tr>
+  <tr><td>LoRA</td><td>为模型增加风格、角色或速度的小文件。</td></tr>
+  <tr><td>bf16, fp16, fp8</td><td>官方文件的格式：大而精确，fp8 只有一半大小。</td></tr>
+  <tr><td>int8, mixed, int4</td><td>本程序制作的压缩格式。</td></tr>
+  <tr><td>RAM, VRAM</td><td>电脑的内存和显卡的显存。</td></tr>
+  <tr><td>CUDA, Vulkan</td><td>在显卡上计算的两种方式：CUDA 只用于 NVIDIA，Vulkan 用于任何显卡。</td></tr>
+</table>

@@ -100,6 +100,22 @@ func TestLanguages(t *testing.T) {
 		}
 	}
 
+	// The page passes the description of every model ("for" in rules.json) to t() too.
+	var rules struct {
+		Models []struct{ ID, For string }
+	}
+	if b, err = fs.ReadFile(Files, "rules.json"); err == nil {
+		err = json.Unmarshal(b, &rules)
+	}
+	if err != nil {
+		t.Fatalf("rules.json: %v", err)
+	}
+	for _, m := range rules.Models {
+		if _, ok := en[m.For]; m.For != "" && !ok {
+			t.Errorf("rules.json: \"for\" of %s, %q, is missing from lang/en.json", m.ID, m.For)
+		}
+	}
+
 	// Every literal t("...") in app.js and t('...') in index.html must be in en.json.
 	for _, src := range []struct {
 		file string
@@ -116,6 +132,23 @@ func TestLanguages(t *testing.T) {
 			k := strings.NewReplacer(`\'`, `'`, `\"`, `"`).Replace(m[1])
 			if _, ok := en[k]; !ok {
 				t.Errorf("%s uses t(%q), which is missing from lang/en.json", src.file, k)
+			}
+		}
+	}
+}
+
+// Technical names stay in English in every language, as on the pages of the models and in ComfyUI (user, 2026-12-25).
+func TestTechnicalNames(t *testing.T) {
+	files, _ := fs.Glob(Files, "lang/*.json")
+	for _, f := range files {
+		name := strings.TrimPrefix(f, "lang/")
+		if name == "index.json" {
+			continue
+		}
+		m := readLang(t, name)
+		for _, k := range []string{"Denoise", "Negative prompt", "Negative", "Text encoder", "Tokenizer", "Connectors", "Unconditional model", "Diffusion model", "Preview decoder", "Backend", "Sampling", "Inpaint", "Outpaint", "Edit", "Rotation group", "Soft edge", "Lineart", "Scribble", "Depth", "Pose", "Gray", "MLSD", "LoRA", "ControlNet", "VAE", "CFG", "Seed", "IMG2IMG", "Upscale", "Upscaler"} {
+			if m[k] != k {
+				t.Errorf("lang/%s: %q is a technical name and is not translated, got %q", name, k, m[k])
 			}
 		}
 	}

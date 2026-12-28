@@ -10,6 +10,9 @@
 </script>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="stylesheet" href="app.css">
+<script src="rules.js"></script>
+<script src="maps.js"></script>
+<script src="nets.js"></script>
 <script src="app.js"></script>
 <script defer src="vendor/alpine-3.17.6.min.js"></script>
 </head>
@@ -17,11 +20,13 @@
 
 <header class="topbar" x-show="!$store.ui.dockOnly">
   <span class="brand"><img src="logo.png" alt="">FrugalSDCPP <span class="beta" :title="$store.ui.version">BETA</span></span>
-  <a class="help" href="help.html" target="_blank" rel="noopener" :title="t('How to use FrugalSDCPP')">HELP</a>
-  <button class="gear" @click="$store.ui.settingsOpen = true" :title="t('Settings')" aria-label="Settings">&#9881;</button>
-  <span class="mock" :class="'engine-' + $store.ui.engine.status" x-text="engineText()" :title="$store.ui.engine.error"></span>
-  <a class="link report" :href="reportURL()" target="_blank" rel="noopener" x-text="t('Report a problem')"
-     :title="t('Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.')"></a>
+  <!-- The only place for messages: see infoLines() (user, 2026-12-25). -->
+  <div class="info" :class="{ open: $store.ui.infoOpen }" role="status" @click="$store.ui.infoOpen = !$store.ui.infoOpen">
+    <template x-for="(m, i) in ($store.ui.infoOpen ? infoLines() : infoLines().slice(0, 2))" :key="i">
+      <span class="info-item" :class="m.tone" :title="m.full || m.text"><span x-text="$store.ui.infoOpen ? m.full || m.text : m.text"></span>
+        <button class="x" x-show="m.note" @click.stop="unsay()" :title="t('Close')">&times;</button></span>
+    </template>
+  </div>
   <div class="seg themes textsize" role="group" :aria-label="t('Text size')" :title="t('Text size')">
     <template x-for="n in [0, 1, 2]" :key="n">
       <button :class="{ active: $store.ui.bigger === n }" :aria-pressed="$store.ui.bigger === n" @click="$store.ui.bigger = n" x-text="n ? '+' + n : 'A'"></button>
@@ -32,11 +37,24 @@
       <button :class="{ active: $store.ui.theme === th }" :aria-pressed="$store.ui.theme === th" @click="$store.ui.theme = th" x-text="t(cap(th))"></button>
     </template>
   </div>
+  <!-- Quantization changes a model's file, it does not make pictures: so it is not one of the modes (user, 2026-12-25). -->
+  <button class="bar-btn" :class="{ active: $store.ui.mode === 'quant' && !$store.ui.settingsOpen && !$store.ui.helpOpen }" @click="toggleQuant()" :disabled="$store.ui.running"
+          x-text="$store.ui.mode === 'quant' && !$store.ui.settingsOpen && !$store.ui.helpOpen ? '← ' + t('Back to pictures') : t('Quantization')" :title="t('Make a smaller int8, mixed or int4 file from a model')"></button>
+  <button class="bar-btn" @click="rescan()" :disabled="$store.ui.rescanning" x-text="t('Rescan models')" :title="t('Reads the model folders again: new, renamed and deleted files')"></button>
+  <button class="bar-btn" :class="{ active: $store.ui.helpOpen }" @click="toggleHelp()" :title="t('How to use FrugalSDCPP')" x-text="t('Help')"></button>
+  <button class="bar-btn" :class="{ active: $store.ui.settingsOpen }" @click="toggleSettings()"
+          x-text="$store.ui.settingsOpen ? '← ' + t($store.ui.mode === 'quant' ? 'Quantization' : 'Back to pictures') : t('Settings')"></button>
 </header>
 
 <header class="topbar" x-show="$store.ui.dockOnly" x-cloak>
   <span class="brand"><img src="logo.png" alt="">FrugalSDCPP</span>
-  <span class="mock" x-text="t('Dock window')"></span>
+  <span class="dim" x-text="t('Dock window')"></span>
+  <div class="info" :class="{ open: $store.ui.infoOpen }" role="status" @click="$store.ui.infoOpen = !$store.ui.infoOpen">
+    <template x-for="(m, i) in ($store.ui.infoOpen ? infoLines() : infoLines().slice(0, 2))" :key="i">
+      <span class="info-item" :class="m.tone" :title="m.full || m.text"><span x-text="$store.ui.infoOpen ? m.full || m.text : m.text"></span>
+        <button class="x" x-show="m.note" @click.stop="unsay()" :title="t('Close')">&times;</button></span>
+    </template>
+  </div>
   <button class="link" @click="dockBack()" x-text="t('Return dock to main window')"></button>
 </header>
 
@@ -57,8 +75,6 @@
             <progress :value="$store.ui.sdcpp && $store.ui.sdcpp.download.done" :max="$store.ui.sdcpp && $store.ui.sdcpp.download.total"></progress>
             <span x-text="$store.ui.sdcpp && `${sdcppSize($store.ui.sdcpp.download.done)} / ${sdcppSize($store.ui.sdcpp.download.total)}`"></span>
           </div>
-          <div class="error" x-show="$store.ui.sdcpp && $store.ui.sdcpp.download.state === 'failed'"
-            x-text="$store.ui.sdcpp && `${t('Download failed')}: ${$store.ui.sdcpp.download.error}`"></div>
         </div>
       </template>
       <template x-if="$store.ui.sdcpp && !$store.ui.sdcpp.published">
@@ -69,8 +85,8 @@
     <div class="sdcpp-card" x-show="offerShown()" x-cloak>
       <template x-if="sdcppOffer()">
         <div>
-          <b x-text="t('A faster engine for your NVIDIA card')"></b>
-          <div x-text="t('FrugalSDCPP already works, through Vulkan. With CUDA a picture took 109 s instead of 153 s on a GT 1030. You can go on working while it downloads.')"></div>
+          <b x-text="t(sdcppOffer().update ? 'An update of the engine for your NVIDIA card' : 'A faster engine for your NVIDIA card')"></b>
+          <div x-text="t(sdcppOffer().update ? 'The engine you have was made before the latest fixes: with it some ControlNets do not work. You can go on working while the new one downloads; it takes over when the pictures you ordered are done.' : 'FrugalSDCPP already works, through Vulkan. With CUDA a picture took 109 s instead of 153 s on a GT 1030. You can go on working while it downloads.')"></div>
           <span x-text="sdcppSize(sdcppOffer().size)"></span> <span x-text="t('from')"></span>
           <a :href="sdcppOffer().page" target="_blank" rel="noopener" x-text="sdcppOffer().page"></a>.
           <span x-text="t('Every file is checked against its SHA-256 before it is used.')"></span>
@@ -82,74 +98,196 @@
             <progress :value="sdcppOffer().download.done" :max="sdcppOffer().download.total"></progress>
             <span x-text="`${sdcppSize(sdcppOffer().download.done)} / ${sdcppSize(sdcppOffer().download.total)}`"></span>
           </div>
-          <div class="error" x-show="sdcppOffer().download.state === 'failed'"
-            x-text="`${t('Download failed')}: ${sdcppOffer().download.error}`"></div>
         </div>
       </template>
     </div>
-    <div class="sdcpp-card" x-show="pcTestOffer()" x-cloak>
+    <div class="sdcpp-card test-card" x-show="pcTestOffer()" x-cloak>
       <b x-text="t('First start: a test of this PC')"></b>
       <div class="dim" x-text="hwText()"></div>
-      <div x-text="t('Up to 3 minutes, once: FrugalSDCPP makes a small test picture and picks the best model format, picture size and time estimates for this PC.')"></div>
-      <div class="warn-line"><b x-text="'⚠ ' + t('Close all other programs before the test and do not use the PC until it ends: otherwise the result will be wrong.')"></b></div>
-      <template x-for="w in pcWarnings()" :key="w"><div class="warn-line" x-text="'⚠ ' + w"></div></template>
-      <div x-show="!pcTestReady()" x-text="t(emptyFolders().length ? 'First add the model files: the check needs them.' : PICK_FIRST)"></div>
+      <div x-text="t('Up to 3 minutes, once: FrugalSDCPP makes a small test picture and picks the best model format and picture size for this PC, and estimates the time.')"></div>
+      <div><b x-text="t('Close all other programs before the test and do not use the PC until it ends: otherwise the result will be wrong.')"></b></div>
       <div class="sdcpp-actions">
         <button class="primary" x-show="pcTestReady()" @click="pcTest()" x-text="t('Check this PC')"></button>
-        <button x-show="emptyFolders().length > 0" @click="downloadMissing()" x-text="t('Where to get…')"></button>
+        <button x-show="!scanning() && emptyFolders().length > 0" @click="downloadMissing()" x-text="t('Where to get…')"></button>
         <button class="link" @click="pcTestSkip()" x-text="t('Later')"></button>
       </div>
     </div>
     <div class="stage" id="stage">
-      <div class="placeholder" id="placeholder" x-show="$store.ui.mode !== 'quant'" x-text="t('Your image appears here')"></div>
-      <canvas id="result" hidden x-show="$store.ui.mode !== 'quant'" :class="{ zoom: !$store.ui.running }" @click="openViewer()"></canvas>
+      <div class="placeholder" id="placeholder" x-show="$store.ui.mode !== 'quant'" x-text="t($store.ui.mode === 'video' ? 'Your video appears here' : 'Your image appears here')"></div>
+      <canvas id="result" hidden x-show="$store.ui.mode !== 'quant'" :class="{ zoom: !$store.ui.running && !$store.ui.videoOn }" @click="$store.ui.videoOn ? toggleClip() : openViewer()"></canvas>
+      <!-- Upscale: the picture as it was lies over the left part of the new one; the line between them can be moved. -->
+      <canvas id="before" x-show="compareOn()" x-cloak :style="{ 'clip-path': `inset(0 ${100 - $store.ui.comparePos}% 0 0)` }" aria-hidden="true"></canvas>
+      <div class="compare" id="compareBox" x-show="compareOn()" x-cloak>
+        <span class="tag" x-text="t('Before')"></span><span class="tag right" x-text="t('After')"></span>
+        <div class="line" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="$store.ui.comparePos" :aria-label="`${t('Before')} / ${t('After')}`"
+             :style="`left:${$store.ui.comparePos}%`" @pointerdown="compareDrag($event)" @pointermove="compareDrag($event)" @keydown="compareKey($event)"></div>
+      </div>
+      <div class="clip-bar" x-show="$store.ui.videoOn && !$store.ui.running && $store.ui.mode !== 'quant'" x-cloak>
+        <button class="primary" @click="toggleClip()" x-text="$store.ui.playing ? `❚❚ ${t('Pause')}` : `▶ ${t('Play')}`"></button>
+        <button @click="openViewer()" x-text="t('Open the video')"></button>
+      </div>
+      <button class="enlarge" x-show="enlargeShown()" x-cloak @click="toUpscale(active)" x-text="t('Enlarge')" :title="t('Makes this picture larger, on the Upscale tab')"></button>
       <div class="job" x-show="$store.ui.mode === 'quant'" x-cloak>
-        <div class="job-empty" x-show="!$store.ui.job.log.length" x-text="t('Choose a model in the dock and press Convert. Progress and the result appear here.')"></div>
+        <div class="job-empty" x-show="!$store.ui.job.log.length" x-text="t('Choose a model in the dock and press Start. Progress and the result appear here.')"></div>
         <pre class="job-log" x-show="$store.ui.job.log.length" x-ref="jobLog" x-text="$store.ui.job.log.join('\n')"
              x-effect="$store.ui.job.log.length; $nextTick(() => $el.scrollTop = $el.scrollHeight)"></pre>
       </div>
       <div class="progress" x-show="$store.ui.running" x-cloak>
         <div class="bar"><div class="fill" :style="`width:${$store.ui.progress}%`"></div></div>
-        <div class="progress-text" x-text="$store.ui.progressText"></div>
       </div>
     </div>
 
     <div class="work-rows">
     <div class="gallery-row" x-show="$store.ui.mode !== 'quant' && ($store.ui.picTotal || $store.ui.hasResult)" x-cloak>
-      <div class="gallery" id="gallery" aria-label="Session gallery"></div>
-      <button class="all-pictures" x-show="$store.ui.picTotal" @click="openPictures()"><span x-text="t('Gallery')"></span> <span class="dim" x-text="$store.ui.picTotal"></span></button>
+      <div class="gallery" id="gallery" :aria-label="t('Session gallery')"></div>
+      <button class="all-pictures" x-show="$store.ui.picTotal" @click="openPictures()"
+              :title="`${t('Pictures made')}\n${t('today')}: ${madeText().day}\n${t('this month')}: ${madeText().month}\n${t('this year')}: ${madeText().year}\n${t('in all')}: ${$store.ui.picTotal}`">
+        <span x-text="t('Gallery')"></span>
+        <span class="made" x-text="`${t('D')}-${madeText().day}/${t('M')}-${madeText().month}`"></span>
+        <span class="made" x-text="`${t('Y')}-${madeText().year}`"></span></button>
     </div>
 
     <div class="prompt-row">
-      <textarea id="prompt" rows="3" x-model="$store.ui.prompt" :placeholder="t('Describe the image…')" x-show="$store.ui.mode !== 'quant'"
+      <textarea id="prompt" rows="3" x-model="$store.ui.prompt" :placeholder="promptHint()" x-show="$store.ui.mode !== 'quant' && $store.ui.mode !== 'upscale'"
                 @keydown.ctrl.enter="generate()" @keydown.meta.enter="generate()"></textarea>
       <div class="quant-summary" x-show="$store.ui.mode === 'quant'" x-cloak x-html="quantSummary()"></div>
+      <div class="quant-summary" x-show="$store.ui.mode === 'upscale'" x-cloak x-text="upscaleSummary()"></div>
       <div class="run-buttons">
-        <button class="primary" x-show="!$store.ui.running" @click="generate()" x-text="t(GENERATE_LABEL[$store.ui.mode])" :disabled="$store.ui.mode === 'quant' && !quantReady()"></button>
+        <button class="primary" x-show="!$store.ui.running" @click="generate()" x-text="t('Start')" :disabled="$store.ui.mode === 'quant' && !quantReady()"></button>
         <div class="run-active" x-show="$store.ui.running" x-cloak>
-          <button @click="skipRun()" x-show="$store.ui.mode !== 'quant'" :title="t('Finish this image now and go to the next one')" x-text="t('Skip')"></button>
+          <button @click="skipRun()" x-show="!['quant', 'upscale'].includes($store.ui.mode)" :title="t('Finish this image now and go to the next one')" x-text="t('Skip')"></button>
           <button class="danger" @click="stopRun()" :title="t('Cancel the whole job')" x-text="t('Stop')"></button>
         </div>
       </div>
     </div>
     </div>
     <!-- This PC and the stable-diffusion.cpp build that makes the pictures (user, 2026-12-19: under the prompt). -->
-    <div class="stage-warn" x-show="cardUnused()" x-text="'⚠ ' + t('The graphics card is not used: the engine cannot see it and works on the processor. Update the card\'s driver; in Docker, start with --runtime nvidia --gpus all (NVIDIA).')"></div>
-    <div class="pcline" x-text="hwText() + (buildText() ? ' · ' + buildText() : '')"
-         :title="hwText() + '\n' + t('The stable-diffusion.cpp that makes the pictures on this PC') + ': ' + buildText()"></div>
+    <div class="under">
+      <div class="pcline" x-text="hwText() + (buildText() ? ' · ' + buildText() : '')"
+           :title="hwText() + '\n' + t('The stable-diffusion.cpp that makes the pictures on this PC') + ': ' + buildText()"></div>
+      <a class="link report" :href="reportURL()" target="_blank" rel="noopener" x-text="t('Report a problem')"
+         :title="t('Opens a GitHub issue with this PC, the model and the engine state filled in; you can edit it before sending.')"></a>
+    </div>
   </section>
 
 
-  <aside class="dock" x-show="dockShown()" :style="dockStyle()">
-    <section class="loader" x-show="$store.ui.mode !== 'quant'">
+  <aside class="dock" :class="{ settings: $store.ui.settingsOpen || $store.ui.helpOpen }" x-show="dockShown()" :style="dockStyle()">
+    <!-- Settings take the place of the panel, like Quantization, instead of a window over the page (user, 2026-12-25). -->
+    <div class="settings-panel" x-show="$store.ui.settingsOpen" x-cloak @keydown.escape.window="document.querySelector('dialog[open]') || ($store.ui.settingsOpen = false)">
+      <h2 class="quant-title" x-text="t('Settings')"></h2>
+      <div class="settings-body">
+        <!-- The test of this PC comes first, with a button that is easy to see (user, 2026-12-25). -->
+        <section class="pc-test">
+          <h3 x-text="t('Test of this PC')"></h3>
+          <p x-text="hwText()"></p>
+          <p class="result" :class="pcTested() ? 'ok' : 'warn'" x-text="pcTestText()"></p>
+          <button class="primary" :disabled="$store.ui.running || !pcTestReady()" @click="$store.ui.settingsOpen = false; pcTest()" x-text="t(pcTested() ? 'Check again' : 'Check this PC')"></button>
+        </section>
+
+        <section>
+          <h3 x-text="t('Engine and hardware')"></h3>
+          <p class="dim" x-show="buildText()" x-text="buildText()"></p>
+          <p class="dim" x-show="sdcppOffer() && $store.ui.offerLater">
+            <button class="link" @click="$store.ui.offerLater = false; $store.ui.settingsOpen = false" x-text="t((sdcppOffer() || {}).update ? 'An update of the engine for your NVIDIA card' : 'A faster engine for your NVIDIA card')"></button></p>
+          <div class="two">
+            <label class="field"><span x-text="t('Backend')"></span>
+              <select :value="($store.ui.sdcpp && $store.ui.sdcpp.choice) || 'auto'" @change="setBackend($event.target.value)"
+                :disabled="!($store.ui.sdcpp && $store.ui.engine.server) || $store.ui.running">
+                <option value="auto" x-text="t('Auto (recommended)')"></option>
+                <template x-for="b in (($store.ui.sdcpp && $store.ui.sdcpp.available) || [])" :key="b">
+                  <option :value="b" :selected="$store.ui.sdcpp.choice === b" x-text="BACKEND_NAMES[b] || b"></option>
+                </template>
+              </select></label>
+            <label class="field"><span x-text="t('CPU threads')"></span>
+              <input type="number" min="1" :max="HW().threads" :value="$store.ui.threads || ''" :placeholder="t('Auto (recommended)') + ': ' + HW().threads"
+                @change="setThreads($event.target)" :disabled="!$store.ui.engine.server || $store.ui.running"></label>
+          </div>
+          <label class="check"><input type="checkbox" :checked="$store.ui.vaeTiling" :disabled="$store.ui.vaeTilingFixed" @change="setTiling($event.target.checked)"> <span x-text="t('VAE tiling (less memory, needed on 2 GB GPUs)') + ($store.ui.vaeTilingFixed ? ' · ' + t('always on for this card: without it Vulkan fails') : '')"></span></label>
+          <label class="check"><input type="checkbox" x-model="$store.ui.livePreview"> <span x-text="t('Live preview while generating')"></span></label>
+          <label x-show="$store.ui.livePreview && ditPart().have"><span x-text="t('Preview decoder')"></span>
+            <select @change="setTae($event.target.value)">
+              <option value="" :selected="!taeOf()" x-text="t('Built in (rough, takes no time)')"></option>
+              <option value="vae" :selected="taeOf() === 'vae'" x-text="t('The VAE of the picture (exact, slower)')"></option>
+              <template x-for="f in inFolder('vae')" :key="f.file"><option :value="f.file" :selected="taeOf() === f.file" x-text="f.file"></option></template>
+            </select></label>
+          <label class="check" x-show="$store.ui.livePreview && taeFile() && !clipTiny()"><input type="checkbox" :checked="taeDecode()" @change="setTaeDecode($event.target.checked)">
+            <span x-text="t('Decode the finished picture with this file too (faster, lower quality)')"></span></label>
+        </section>
+
+        <section>
+          <h3 x-text="t('Dock')"></h3>
+          <div class="field">
+            <div class="seg">
+              <button :class="{ active: $store.ui.dock === 'right' }" @click="$store.ui.dock = 'right'" x-text="t('Right')"></button>
+              <button :class="{ active: $store.ui.dock === 'left' }" @click="$store.ui.dock = 'left'" x-text="t('Left')"></button>
+              <button :class="{ active: $store.ui.dock === 'collapsed' }" @click="$store.ui.dock = 'collapsed'" x-text="t('Collapsed')"></button>
+              <button :class="{ active: $store.ui.dock === 'window' }" @click="openDockWindow()" x-text="t('Separate window')"></button>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h3 x-text="t('Folders')"></h3>
+          <label class="field"><span x-text="t('Also look in (one folder per line, e.g. ComfyUI or Fooocus models)')"></span>
+            <textarea rows="2" :value="$store.ui.extraDirs.join('\n')" @change="setFolders($event.target)" placeholder="D:\ComfyUI\models"
+              :disabled="!$store.ui.engine.server || $store.ui.running"></textarea></label>
+            <label class="field"><span x-text="t('Save images to')"></span>
+              <input type="text" readonly :value="$store.ui.outputDir || t('not saved: the engine is off')"
+                :title="t('Set by output_dir in config.json; each day gets its own folder')"></label>
+        </section>
+
+        <section>
+          <h3 x-text="t('Language')"></h3>
+          <div class="seg">
+            <template x-for="l in $store.i18n.list" :key="l.code">
+              <button :class="{ active: $store.ui.lang === l.code }" @click="$store.ui.lang = l.code" x-text="l.name"></button>
+            </template>
+          </div>
+          <p class="muted" x-text="t('Found a mistake in your language? Fix lang/<code>.json and send a pull request on GitHub.')"></p>
+        </section>
+      </div>
+    </div>
+    <!-- Help opens in the same place (user, 2026-12-27): its languages at the top, then the chapters, one open at a time. -->
+    <div class="settings-panel" x-show="$store.ui.helpOpen" x-cloak @keydown.escape.window="document.querySelector('dialog[open]') || ($store.ui.helpOpen = false)">
+      <div class="help-head">
+        <h2 class="quant-title" x-text="t('Help')"></h2>
+        <button @click="$store.ui.helpOpen = false" x-text="'← ' + t($store.ui.mode === 'quant' ? 'Quantization' : 'Back to pictures')"></button>
+      </div>
+      <div class="help-langs" role="group" :aria-label="t('Language')">
+        <template x-for="l in $store.i18n.list" :key="l.code">
+          <button :class="{ active: helpLang() === l.code }" :aria-pressed="helpLang() === l.code" @click="$store.ui.helpLang = l.code" x-text="l.name"></button>
+        </template>
+      </div>
+      <div class="settings-body help" :lang="helpLang()">
+        <template x-for="c in $store.i18n.help[helpLang()] || []" :key="c.id">
+          <div class="chapter" :class="{ open: $store.ui.helpAt === c.id }">
+            <button class="chapter-title" :aria-expanded="$store.ui.helpAt === c.id"
+                    @click="$store.ui.helpAt = $store.ui.helpAt === c.id ? '' : c.id; $nextTick(() => $el.scrollIntoView({ block: 'nearest' }))">
+              <span x-text="$store.ui.helpAt === c.id ? '▾' : '▸'"></span> <span x-text="c.title"></span></button>
+            <div class="chapter-text" x-show="$store.ui.helpAt === c.id" x-html="helpText(c.html)"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+    <!-- What to do comes first and never moves: the tabs stay at the top of the panel in every mode (2026-12-25). -->
+    <div class="dock-head">
+      <h2 class="quant-title" x-show="$store.ui.mode === 'quant'" x-text="t('Quantization')"></h2>
+      <nav class="modes" x-show="$store.ui.mode !== 'quant'">
+        <template x-for="m in modesShown()" :key="m.id">
+          <button :class="{ active: $store.ui.mode === m.id }" @click="$store.ui.mode = m.id" x-text="m.tab ? t(m.tab) : m.label" :title="m.tab ? t(MODE_TIP) : ''"></button>
+        </template>
+      </nav>
+
+    </div>
+
+    <section class="loader" x-show="$store.ui.mode !== 'quant' && $store.ui.mode !== 'upscale'">
       <div class="bundle-head" @click="$store.ui.loaderOpen = !$store.ui.loaderOpen">
         <span class="fold" x-text="$store.ui.loaderOpen ? '▾' : '▸'"></span>
         <span x-text="t('Model')"></span>
-        <span class="badge" :class="fit()[0]" x-text="t(fit()[1])"></span>
         <span class="dim grow summary" x-show="!$store.ui.loaderOpen" x-text="loaderSummary()"></span>
-        <span class="dim" x-show="$store.ui.loaderOpen" x-text="`~${ramPeak()} GB ${t('RAM peak')}`"></span>
+        <span class="dim" x-show="$store.ui.loaderOpen && ditPart().have" x-text="`~${ramPeak()} GB ${t('RAM peak')}`"></span>
       </div>
-      <div class="bundle-rows" x-show="$store.ui.loaderOpen">
+      <div class="bundle-rows model-box" x-show="$store.ui.loaderOpen">
           <!-- Each list is the folder itself: any file in it, with its sub-folders (openPicker). -->
           <div class="bundle-row">
             <span class="role" x-text="t('Diffusion model')"></span>
@@ -157,7 +295,15 @@
             <span class="dim size" x-text="curFile('dit') ? gbText(PICK.dit.cur()) : ''"></span>
             <b :class="partOK(PICK.dit.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.dit.cur()) ? '✓' : fileMark(PICK.dit.cur()).trim())"></b>
           </div>
-          <div class="bundle-row">
+          <!-- Turbo and full models have the same layers: a renamed file does not say which one it is. -->
+          <div class="bundle-row" x-show="unsureKinds().length">
+            <span class="role" x-text="t('Which model?')"></span>
+            <select class="grow" :value="model().id" @change="setKind($event.target.value)">
+              <template x-for="r in unsureKinds()" :key="r.id"><option :value="r.id" :selected="r.id === model().id" x-text="r.name"></option></template>
+            </select>
+            <span class="size"></span><b></b>
+          </div>
+          <div class="bundle-row" x-show="usesPart('te')">
             <span class="role" x-text="t('Text encoder')"></span>
             <button class="grow file-pick" @click="openPicker($el, 'te')" x-text="pickText('te')" :title="pickTitle(PICK.te.cur())"></button>
             <span class="dim size" x-text="curFile('te') ? gbText(PICK.te.cur()) : ''"></span>
@@ -169,65 +315,78 @@
             <span class="dim size" x-text="curFile('clip') ? gbText(PICK.clip.cur()) : ''"></span>
             <b :class="partOK(PICK.clip.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.clip.cur()) ? '✓' : fileMark(PICK.clip.cur()).trim())"></b>
           </div>
-          <div class="bundle-row">
+          <div class="bundle-row" x-show="usesPart('vae')">
             <span class="role" >VAE</span>
             <button class="grow file-pick" @click="openPicker($el, 'vae')" x-text="pickText('vae')" :title="pickTitle(PICK.vae.cur())"></button>
             <span class="dim size" x-text="curFile('vae') ? gbText(PICK.vae.cur()) : ''"></span>
             <b :class="partOK(PICK.vae.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.vae.cur()) ? '✓' : fileMark(PICK.vae.cur()).trim())"></b>
           </div>
-          <div class="bundle-row">
-            <span class="role" x-text="t('Speed')"></span>
-            <div class="seg small grow">
-              <template x-for="sp in model().speeds" :key="sp.id">
-                <button :class="{ active: $store.ui.speed === sp.id && $store.ui.steps === sp.steps }" @click="setSpeed(sp)"
-                        x-text="`${t(sp.label)} · ${sp.steps}`"></button>
-              </template>
-            </div>
-            <input type="number" class="steps" :class="{ active: customSteps() }" min="1" :max="MAX_STEPS" step="1" :title="t('Steps')" :aria-label="t('Steps')"
-                   x-model.number="$store.ui.steps" @change="fixSteps()">
-          </div>
-          <div class="bundle-row top">
-            <span class="role" x-text="t('Sampling')"></span>
-            <label class="cap num"><small>CFG</small>
-              <input type="number" min="1" max="20" step="0.5" x-model.number="$store.ui.cfg"></label>
-            <label class="cap grow"><small x-text="t('Sampler')"></small>
-              <select x-model="$store.ui.sampler">
-                <template x-for="v in MOCK.samplers" :key="v"><option :selected="v === $store.ui.sampler" x-text="v"></option></template>
-              </select></label>
-            <label class="cap grow"><small x-text="t('Scheduler')"></small>
-              <select x-model="$store.ui.scheduler">
-                <template x-for="v in schedulers()" :key="v"><option :selected="v === $store.ui.scheduler" x-text="v"></option></template>
-              </select></label>
-          </div>
-          <template x-for="(l, i) in $store.ui.loras" :key="l.id">
-            <div class="bundle-row lora" :class="{ off: !l.on }" :title="l.on ? '' : t('Off: not used in generation')">
-              <span class="role"><label class="check"><input type="checkbox" x-model="l.on"> <span x-text="`LoRA ${i + 1}`"></span></label></span>
-              <button class="grow file-pick" :disabled="!l.on" @click="openPicker($el, 'lora', i)" x-text="pickText('lora', i)" :title="pickTitle(loraInfo(l.name))"></button>
-              <input type="range" class="lora-w" min="-2" max="2" step="0.05" x-model.number="l.weight" :title="t('Weight')" :disabled="!l.on">
-              <output class="dim size" x-text="l.on ? l.weight.toFixed(2) : t('off')"></output>
-              <button class="x" @click="$store.ui.loras.splice(i, 1)" :title="t('Remove')">&times;</button>
+          <!-- Files only a few models need: put in by themselves, another one can be picked -->
+          <template x-for="x in extraParts()" :key="x.rule.id">
+            <div class="bundle-row">
+              <span class="role" x-text="x.role"></span>
+              <button class="grow file-pick" @click="openPicker($el, x.rule.slot)" x-text="pickText(x.rule.slot)" :title="x.part.file || x.rule.name"></button>
+              <span class="dim size" x-text="x.part.have ? gbText(x.part) : ''"></span>
+              <b :class="x.part.have ? 'ok' : 'bad'" x-text="x.part.have ? '✓' : '✗'"></b>
             </div>
           </template>
-          <div class="row">
-            <button class="link" @click="addLora()" x-show="$store.ui.loras.length < 3" :disabled="!pickItems('loras').length"
-                    x-text="pickItems('loras').length ? t('+ Add LoRA (up to 3)') : `${t('No files in the folder')} loras`"></button>
-            <button class="link" @click="scanModels()"
-                    x-text="t('Look in the folders again')"></button>
+          <div class="bundle-row" x-show="hiresRule()">
+            <span class="role" x-text="t('Upscaler')"></span>
+            <button class="grow file-pick" @click="openPicker($el, 'hires')" x-text="pickText('hires')" :title="PICK.hires.cur().file || ''"></button>
+            <span class="dim size" x-text="curFile('hires') ? gbText(PICK.hires.cur()) : ''"></span>
+            <b class="ok" x-text="curFile('hires') ? '✓' : ''"></b>
+          </div>
+          <div class="model-halves">
+            <div class="loras">
+              <span class="cap-text">LoRA</span>
+              <template x-for="(l, i) in $store.ui.loras" :key="l.id">
+                <div class="lora-card" :class="{ off: l.name && !l.on }" :title="l.on ? '' : t('Off: not used in generation')">
+                  <div class="bundle-row">
+                    <input type="checkbox" :checked="l.on" @change="l.auto ? dropLora(i) : (l.on = $el.checked)" :disabled="!l.name" :aria-label="`LoRA ${i + 1}`">
+                    <button class="grow file-pick" :disabled="!pickItems('loras').length" @click="openPicker($el, 'lora', i)" x-text="pickText('lora', i)" :title="pickTitle(loraInfo(l.name))"></button>
+                    <button class="x" x-show="l.name || $store.ui.loras.length > 1" @click="dropLora(i)" :title="t('Remove')">&times;</button>
+                  </div>
+                  <div class="bundle-row">
+                    <small class="dim" x-text="t('Weight')"></small>
+                    <input type="range" class="lora-w" min="-2" max="2" step="0.05" x-model.number="l.weight" :title="t('Weight')" :aria-label="t('Weight')" :disabled="!l.on">
+                    <output class="dim" x-text="l.on ? l.weight.toFixed(2) : t('off')"></output>
+                  </div>
+                </div>
+              </template>
+              <button class="link" @click="addLora()" x-show="ownLoras() < 3 && pickItems('loras').length" x-text="t('+ Add LoRA (up to 3)')"></button>
+            </div>
+            <div class="sampling">
+              <div class="bundle-row top">
+                <div class="cap grow"><small x-text="t('Speed')"></small>
+                  <div class="seg small">
+                    <template x-for="sp in model().speeds" :key="sp.id">
+                      <button :class="{ active: $store.ui.speed === sp.id && $store.ui.steps === sp.steps }" @click="setSpeed(sp)"
+                              x-text="`${t(sp.label)} · ${sp.steps}`"></button>
+                    </template>
+                  </div></div>
+                <label class="cap num"><small x-text="t('Steps')"></small>
+                  <input type="number" class="steps" :class="{ active: customSteps() }" min="1" :max="MAX_STEPS" step="1"
+                         x-model.number="$store.ui.steps" @change="fixSteps()"></label>
+              </div>
+              <div class="bundle-row top">
+                <label class="cap grow"><small>Sampler</small>
+                  <select x-model="$store.ui.sampler">
+                    <template x-for="v in MOCK.samplers" :key="v"><option :selected="v === $store.ui.sampler" x-text="v"></option></template>
+                  </select></label>
+                <label class="cap grow"><small>Scheduler</small>
+                  <select x-model="$store.ui.scheduler">
+                    <template x-for="v in schedulers()" :key="v"><option :selected="v === $store.ui.scheduler" x-text="v"></option></template>
+                  </select></label>
+                <label class="cap num"><small>CFG</small>
+                  <input type="number" min="1" max="20" step="0.5" x-model.number="$store.ui.cfg"></label>
+              </div>
+            </div>
+          </div>
+          <div class="row rescan" x-show="!scanning() && !bundleOK() && emptyFolders().length > 0">
+            <button class="link" @click="downloadMissing()" x-text="t('Where to get…')"></button>
           </div>
       </div>
-      <div class="row missing" x-show="!bundleOK()">
-        <span class="bad" x-text="`${t('Missing')}: ${missing().map(t).join(', ')}`"></span>
-        <button class="link" x-show="emptyFolders().length > 0" @click="downloadMissing()" x-text="t('Where to get…')"></button>
-      </div>
     </section>
-    <div class="dock-head">
-      <nav class="modes">
-        <template x-for="m in modesShown()" :key="m.id">
-          <button :class="{ active: $store.ui.mode === m.id }" @click="$store.ui.mode = m.id" x-text="m.id === 'create' ? t(m.label) : m.label"></button>
-        </template>
-      </nav>
-
-    </div>
 
     <nav class="subtabs">
       <template x-for="tab in subtabs()" :key="tab">
@@ -241,137 +400,287 @@
     </nav>
 
     <div class="dock-body">
+      <!-- Upscale of a video and Video need FFmpeg -->
+      <template x-if="(onVideo() || $store.ui.mode === 'video') && $store.ui.ffmpegCard">
+        <div class="sdcpp-card">
+          <div x-text="t('Videos need FFmpeg, a free program of its own. It is not on this PC yet.')"></div>
+          <template x-if="$store.ui.ffmpegCard.offer">
+            <div class="sdcpp-actions">
+              <button class="primary" x-show="$store.ui.ffmpegCard.download.state !== 'downloading'" @click="getFFmpeg()" x-text="`${t('Download')} (${sdcppSize($store.ui.ffmpegCard.offer.size)})`"></button>
+              <progress x-show="$store.ui.ffmpegCard.download.state === 'downloading'" :value="$store.ui.ffmpegCard.download.done" :max="$store.ui.ffmpegCard.download.total"></progress>
+              <a :href="$store.ui.ffmpegCard.offer.page" target="_blank" rel="noopener" x-text="$store.ui.ffmpegCard.offer.title"></a>
+              <button class="link" x-show="$store.ui.ffmpegCard.download.state !== 'downloading'" @click="$store.ui.ffmpegCard = null" x-text="t('Later')"></button>
+            </div>
+          </template>
+        </div>
+      </template>
+      <!-- Upscale: any picture, the file that enlarges it and the size; nothing else to set (user, 2026-12-25). The Video tab has the same rows and the part of the video -->
+      <div class="mode-tab" x-show="$store.ui.mode === 'upscale'">
+        <div class="row nowrap">
+          <span class="dim lead" x-text="t('Model')"></span>
+          <button class="grow file-pick" @click="openPicker($el, 'up')" x-text="pickText('up')" :title="PICK.up.cur().file || ''"></button>
+          <span class="dim size" x-text="PICK.up.cur().gb ? gbText(PICK.up.cur()) : ''"></span>
+          <b :class="PICK.up.cur().have ? 'ok' : 'bad'" x-text="PICK.up.cur().have ? '✓' : '✗'"></b>
+          <button class="link" x-show="!scanning() && !offered('up').length" @click="S().getParts = [{ role: 'Upscaler' }]" x-text="t('Where to get…')"></button>
+        </div>
+        <div class="row nowrap" x-show="onVideo() ? !upFile().plain : upVAEKind()">
+          <span class="dim lead">VAE</span>
+          <button class="grow file-pick" @click="openPicker($el, 'upvae')" x-text="pickText('upvae')" :title="PICK.upvae.cur().file || ''"></button>
+          <span class="dim size" x-text="PICK.upvae.cur().have ? gbText(PICK.upvae.cur()) : ''"></span>
+          <b :class="PICK.upvae.cur().have ? 'ok' : 'bad'" x-text="PICK.upvae.cur().have ? '✓' : '✗'"></b>
+          <button class="link" x-show="!scanning() && !offered('upvae').length" @click="S().getParts = [{ role: 'Upscaler' }]" x-text="t('Where to get…')"></button>
+        </div>
+        <div class="slots n1">
+          <div class="slot" :class="{ full: upInput() }" @dragover.prevent @drop.prevent="$store.ui.running || takeUpFile($event.dataTransfer.files[0])">
+            <button class="fill" @click="upClip() ? playPart() : pickUpInput()" :disabled="$store.ui.running || $store.ui.upBusy" :title="t(upFieldText())" :aria-label="t(upFieldText())">
+              <template x-if="upInput()"><img :src="upInput().image" alt=""></template>
+              <video id="partVideo" playsinline x-show="onVideo() && $store.ui.partOn" x-cloak></video>
+              <span class="play-mark" x-show="upClip() && !$store.ui.partOn && !$store.ui.running" x-cloak aria-hidden="true">▶</span>
+              <span x-show="!upInput()" x-text="t(onVideo() ? ($store.ui.upBusy ? 'reading the video…' : 'Drop a video here or click to choose') : 'Drop an image here or click to choose')"></span>
+              <small class="note" x-show="!upInput()" x-text="upHint()"></small>
+            </button>
+            <button class="no-sound" x-show="upClip() && upClip().audio && $store.ui.vidMute && !$store.ui.running" x-cloak @click="$store.ui.vidMute = false" x-text="`🔇 ${t('The sound is removed. Click to keep it')}`"></button>
+            <button class="remove" x-show="upInput() && !$store.ui.running" :title="t('Remove')" :aria-label="t('Remove')" @click="stopPart(); $store.ui[onVideo() ? 'vidInput' : 'upInput'] = null">✕</button>
+          </div>
+        </div>
+        <!-- All of it is there before a video is: nobody should have to guess what the tab can do. Small controls share the lines,
+             the room goes to the picture (user, 2026-12-25) -->
+        <template x-if="onVideo()">
+          <div>
+          <div class="flow">
+            <div class="part" @pointerdown.self="$store.ui.running || upBarClick($event)" :title="upClip() ? t('Click to play from here') : ''" :class="{ off: $store.ui.running || !upClip() }" :style="upPartStyle()">
+              <i class="now" x-show="$store.ui.partOn" :style="`left:calc(5px + ${$store.ui.partAt / (upDuration() || 1)} * (100% - 10px))`"></i>
+              <input type="range" min="0" step="0.1" x-effect="$el.max = upDuration() || 1; $el.value = upClip() ? $store.ui.upFrom : 0" :class="{ over: $store.ui.upFrom > upDuration() / 2 }"
+                     @input="upSetPart('upFrom', Number($el.value)); $el.value = $store.ui.upFrom" :disabled="$store.ui.running || !upClip()" :aria-label="t('From')">
+              <input type="range" min="0" step="0.1" x-effect="$el.max = upDuration() || 1; $el.value = upClip() ? $store.ui.upTo : 1"
+                     @input="upSetPart('upTo', Number($el.value)); $el.value = $store.ui.upTo" :disabled="$store.ui.running || !upClip()" :aria-label="t('To')">
+            </div>
+            <span class="dim part-time" x-text="`${clock($store.ui.partOn ? $store.ui.partAt : upClip() ? $store.ui.upFrom : 0).replace(/\.\d+$/, '')} / ${clock(upDuration() || 0).replace(/\.\d+$/, '')}`"></span>
+          </div>
+          <div class="flow">
+            <label class="ctl"><span x-text="t('From')"></span>
+              <input class="clock" :value="clock(upClip() ? $store.ui.upFrom : 0)" @change="upSetPart('upFrom', readClock($el.value)); $el.value = clock($store.ui.upFrom)" :disabled="$store.ui.running || !upClip()"></label>
+            <button @click="upPartHere('upFrom')" :disabled="!$store.ui.partOn" x-text="t('From here')" :title="t('Play the video and press this at the right moment')"></button>
+            <label class="ctl"><span x-text="t('To')"></span>
+              <input class="clock" :value="clock(upClip() ? $store.ui.upTo : 0)" @change="upSetPart('upTo', readClock($el.value)); $el.value = clock($store.ui.upTo)" :disabled="$store.ui.running || !upClip()"></label>
+            <button @click="upPartHere('upTo')" :disabled="!$store.ui.partOn" x-text="t('To here')" :title="t('Play the video and press this at the right moment')"></button>
+            <button @click="$store.ui.upFrom = 0; $store.ui.upTo = upDuration(); upShowFrame()" :disabled="$store.ui.running || !upClip()" x-text="t('Whole video')"></button>
+          </div>
+          </div>
+        </template>
+        <div class="flow">
+          <button x-show="!onVideo()" @click="toUpscale(active)" :disabled="!hasResult() || $store.ui.videoOn" x-text="t('Use current result')"></button>
+          <div class="ctl" :title="upHint()"><span x-text="t('Size')"></span>
+            <div class="seg small">
+              <template x-for="k in upSteps()" :key="k">
+                <button :class="{ active: upScale() === k }" :disabled="!upScales().includes(k)" @click="$store.ui[onVideo() ? 'vidScale' : 'upScale'] = k" x-text="`×${k}`"
+                        :title="upScales().includes(k) ? '' : t(onVideo() ? 'The result can be at most 1920 pixels long' : 'The result can be at most 4096 pixels long')"></button>
+              </template>
+            </div>
+          </div>
+          <span class="dim" x-show="!onVideo()" x-text="upSizeText() || upLimit()"></span>
+          <template x-if="onVideo()">
+            <div class="ctl"><span x-text="t('Speed')"></span>
+              <div class="seg small">
+                <template x-for="k in VIDEO_SPEEDS" :key="k">
+                  <button :class="{ active: $store.ui.vidSpeed === k }" :disabled="$store.ui.running" @click="$store.ui.vidSpeed = k" x-text="`×${k}`"></button>
+                </template>
+              </div>
+            </div>
+          </template>
+          <template x-if="onVideo()">
+            <div class="ctl" :title="t('Frames per second')"><span>FPS</span>
+              <div class="seg small">
+                <template x-for="k in VIDEO_FPS" :key="k">
+                  <button :class="{ active: $store.ui.vidFPS === k }" :disabled="$store.ui.running" @click="$store.ui.vidFPS = k" x-text="k || t('As is')"></button>
+                </template>
+              </div>
+            </div>
+          </template>
+          <template x-if="onVideo()">
+            <div class="ctl"><span x-text="t('Sound')"></span>
+              <div class="seg small">
+                <button :class="{ active: !$store.ui.vidMute }" :disabled="$store.ui.running" @click="$store.ui.vidMute = false" x-text="t('Keep')"></button>
+                <button :class="{ active: $store.ui.vidMute }" :disabled="$store.ui.running" @click="$store.ui.vidMute = true" x-text="t('Remove')"></button>
+              </div>
+            </div>
+          </template>
+          <template x-if="onVideo()">
+            <div class="ctl"><span x-text="t('Sound as a file')"></span>
+              <div class="seg small">
+                <template x-for="k in SOUND_AS" :key="k">
+                  <button :class="{ active: $store.ui.soundAs === k }" @click="$store.ui.soundAs = k" x-text="k.toUpperCase()"></button>
+                </template>
+              </div>
+              <button @click="saveSound()" :disabled="!upClip() || !upClip().audio" :title="upClip() && !upClip().audio ? t('This video has no sound.') : ''" x-text="t('Save')"></button>
+            </div>
+          </template>
+        </div>
+        <div class="dim line" x-show="onVideo()" x-text="[upSizeText() || upLimit(), upTimeText()].filter(Boolean).join(' · ')"></div>
+      </div>
+
+      <!-- Video: everything is on one tab, in sight before a picture or a file is chosen; the size and the seed follow in Basics -->
+      <template x-if="$store.ui.mode === 'video'">
+        <div class="mode-tab clip-tab">
+          <div class="slots" :class="`n${clipPictures().length}`">
+            <template x-for="p in clipPictures()" :key="p.key">
+              <div class="slot" :class="{ full: $store.ui[p.key] }" @dragover.prevent @drop.prevent="readFile($event.dataTransfer.files[0], (d) => setClipPicture(p.key, d), CLIP_SIDE)">
+                <button class="fill" @click="pickClipPicture(p.key)" :title="$store.ui[p.key] ? t('Click to choose another picture') : t('Add picture')" :aria-label="t(p.label)">
+                  <template x-if="$store.ui[p.key]"><img :src="$store.ui[p.key]" alt=""></template>
+                  <span class="own" x-show="!$store.ui[p.key]" x-text="'+ ' + t(p.label)"></span>
+                  <small class="note" x-show="!$store.ui[p.key]" x-text="t(p.note)"></small>
+                </button>
+                <b x-show="$store.ui[p.key]" x-text="t(p.label)"></b>
+                <button class="remove" x-show="$store.ui[p.key]" :title="t('Remove')" :aria-label="t('Remove')" @click="$store.ui[p.key] = ''">✕</button>
+              </div>
+            </template>
+          </div>
+          <div class="flow">
+            <button @click="useResultInVideo()" :disabled="!hasResult()" x-text="t('Use current result')"></button>
+            <div class="ctl" :title="clipInfo()"><span x-text="t('Length')"></span>
+              <div class="seg small">
+                <template x-for="x in CLIP_LENGTHS" :key="x">
+                  <button :class="{ active: clipLength() === x }" :disabled="!clipLengths().includes(x)" @click="$store.ui.clipLen = x"
+                          :title="clipTooLong(x)" x-text="`${x} s`"></button>
+                </template>
+              </div>
+            </div>
+            <!-- Together: the sound alone in a line said nothing (user, 2026-12-28). -->
+            <div class="pair" x-show="hiresRule() || clipHasSound()">
+              <div class="ctl" x-show="hiresRule()" :title="t('The model makes a smaller video, enlarges it itself and finishes it in a few more steps. ×2 is faster; ×1.5 starts from a larger video and takes about a third longer.')"><span x-text="t('Upscaler')"></span>
+                <div class="seg small">
+                  <button :class="{ active: !hiresOn() }" @click="$store.ui.clipHires = 0" x-text="t('off')"></button>
+                  <template x-for="x in hiresScales()" :key="x">
+                    <button :class="{ active: hiresScale() === x }" :disabled="!hiresPart(x).have" @click="$store.ui.clipHires = x"
+                            :title="hiresPart(x).have ? '' : t('Needs a small extra file: this upscaler of the model.')" x-text="`×${x}`"></button>
+                  </template>
+                </div>
+                <button class="link" x-show="hiresScales().some((x) => !hiresPart(x).have)" @click="S().getParts = [{ role: 'Video upscaler' }]" x-text="t('Where to get…')"></button>
+              </div>
+              <label class="check" x-show="clipHasSound()" :title="t('The model makes the sound together with the picture. Say in the prompt what is heard, or the sound is random, sometimes almost none. Without the tick the video is saved silent.')"><input type="checkbox" x-model="$store.ui.clipSound"> <span x-text="t('With sound')"></span></label>
+            </div>
+            <div class="ctl" x-show="clipTiny()" :title="t('Fast: a tiny VAE, the video is ready several times sooner. Exact: the VAE of the model, sharper when the video begins with a picture.')"><span>VAE</span>
+              <div class="seg small">
+                <button :class="{ active: clipFast() }" :disabled="!tinyPart().have" @click="setClipVAE('fast')" :title="tinyPart().have ? '' : t('Needs a small extra file: the tiny VAE of this model.')" x-text="t('Fast')"></button>
+                <button :class="{ active: !clipFast() }" @click="setClipVAE('exact')" x-text="t('Exact')"></button>
+              </div>
+              <button class="link" x-show="!tinyPart().have" @click="S().getParts = [{ role: 'Tiny VAE' }]" x-text="t('Where to get…')"></button>
+            </div>
+          </div>
+        </div>
+      </template>
+
       <!-- Mode tab: input image with mask / extension frame / control edges -->
-      <div class="mode-tab" x-show="$store.ui.mode !== 'quant' && curSub() === MODE_TAB[$store.ui.mode]">
+      <div class="mode-tab" x-data="{ picturesHelp: false }" x-show="!['quant', 'upscale', 'video'].includes($store.ui.mode) && curSub() === MODE_TAB[$store.ui.mode]">
         <div class="field cn-model" x-show="$store.ui.mode === 'controlnet'">
           <div class="row nowrap">
             <span class="dim" x-text="t('Model')"></span>
             <button class="grow file-pick" @click="openPicker($el, 'cn')" x-text="pickText('cn')" :title="pickTitle(cnPart())"></button>
             <b :class="cnPart().have ? 'ok' : 'bad'" x-text="cnPart().have ? '✓' : '✗'"></b>
-            <button class="link" x-show="!pickItems('controlnet').length && !cnPart().have" @click="S().getParts = [{ role: 'ControlNet' }]" x-text="t('Where to get…')"></button>
+            <button class="link" x-show="!cnPart().have" @click="S().getParts = [{ role: 'ControlNet' }]" x-text="t('Where to get…')"></button>
           </div>
-          <div class="types" :title="t('One Union model holds several control types; each control image picks its own. Canny is made from any picture; for the others give a ready map (depth, pose…) until their preprocessors are added.')">
-            <template x-for="ty in cnPart().types" :key="ty.id">
-              <button class="chip-btn" :class="{ active: curControlType() === ty.id, off: !ty.ready }" @click="setControlType(ty.id)"
-                      :title="ty.ready ? t('Made from any picture') : t('Needs a ready map (no preprocessor yet)')" x-text="ty.label"></button>
+          <div class="types" :title="t('What the picture tells the model: edges, depth, a pose… Every map is made from any picture; a ready map is used as it is.')">
+            <template x-for="ty in cnAllTypes()" :key="ty.id">
+              <button class="chip-btn" :class="{ active: curControlType() === ty.id, off: !typeReady(ty) }" @click="setControlType(ty.id)"
+                      :title="typeReady(ty) ? t('Made from any picture') : t('Needs a ready map or a small extra file')" x-text="t(ty.label)"></button>
             </template>
           </div>
+          <p class="hint" x-show="netFiles().length">models/preprocessors:
+            <template x-for="f in netFiles()" :key="f.file"><span> <a :href="f.page" target="_blank" rel="noopener" x-text="f.file"></a> <span x-text="`(${Math.round(f.mb)} MB)`"></span></span></template></p>
         </div>
-        <div class="input-view" id="inputView" @dragover.prevent @drop.prevent="dropFile($event, setInput)">
-          <div class="input-empty" x-show="!previewSource()" @click="previewEmptyClick()"
-               x-text="$store.ui.mode === 'controlnet' ? t('Add a control image below, or use the input image') : t('Drop an image here or click to choose')"></div>
+        <!-- IMG2IMG and Edit: as many cells as the model takes pictures, always in sight, so that nobody has to guess (user, 2026-12-24) -->
+        <template x-if="scalesInput()">
+          <div class="slots" :class="`n${maxPictures()}`">
+            <template x-for="i in maxPictures()" :key="i">
+              <div class="slot" :class="{ full: editPictures()[i - 1] }" @dragover.prevent @drop.prevent="dropPictures(i - 1, $event.dataTransfer.files)">
+                <button class="fill" @click="pickSlot(i - 1)" :aria-label="`${i}: ${editPictures()[i - 1] ? t('Click to choose another picture') : t('Add picture')}`"
+                        :title="editPictures()[i - 1] ? t('Click to choose another picture') : t('Add picture')">
+                  <template x-if="editPictures()[i - 1]"><img :src="editPictures()[i - 1]" alt=""></template>
+                  <span x-show="!editPictures()[i - 1]" x-text="'+ ' + t('Add picture')"></span>
+                  <small class="note" x-show="i === 1 && !editPictures()[0]" x-text="t($store.ui.mode === 'edit' ? EDIT_NOTE : STRENGTH_NOTE)"></small>
+                </button>
+                <b x-text="i"></b>
+                <button class="remove" x-show="editPictures()[i - 1]" :title="t('Remove')" :aria-label="t('Remove')" @click="removePicture(i - 1)">✕</button>
+              </div>
+            </template>
+          </div>
+        </template>
+        <p class="hint" x-show="$store.ui.mode === 'img2img' && picturesHelp && maxPictures() > 1" x-text="t('One picture is enough: it is redrawn. Up to {n} can be used: the others are reference pictures; name them by number in the prompt, for example: give the person from picture 1 the coat from picture 2. The result has the aspect ratio of picture 1. With reference pictures it takes much more time and memory.').replace('{n}', maxPictures())"></p>
+        <p class="hint" x-show="$store.ui.mode === 'edit' && picturesHelp && maxPictures() > 1" x-text="t('One picture is enough, up to {n} can be used. Name them by number in the prompt, for example: dress the person from picture 1 in the coat from picture 2. The result has the aspect ratio of picture 1. Each picture takes more time and memory, and not every model can use several.').replace('{n}', maxPictures())"></p>
+
+        <div class="input-view" id="inputView" x-show="!scalesInput()" @dragover.prevent @drop.prevent="dropFile($event, $store.ui.mode === 'controlnet' ? setControlImage : setInput)">
+          <div class="input-empty" x-show="!previewSource()" @click="previewEmptyClick()"><span x-text="t('Drop an image here or click to choose')"></span>
+            <small class="note" x-text="$store.ui.mode === 'inpaint' ? t(MASK_NOTE) : $store.ui.mode === 'outpaint' ? t(FRAME_NOTE) : ''"></small></div>
           <div class="input-wrap" x-show="previewSource()">
             <canvas id="inBase"></canvas>
             <button class="corner" x-show="$store.ui.mode === 'inpaint' && $store.ui.input" @click="openMaskEditor()"
                     :title="t('Full screen')">⛶</button>
-            <canvas id="inMask" x-show="$store.ui.mode === 'inpaint'"
+            <canvas id="inMask" x-show="$store.ui.mode === 'inpaint'" :title="t(MASK_NOTE)"
                     :class="{ erase: $store.ui.inpaint.erase }"
                     @pointerdown="maskDown($event)" @pointermove="maskMove($event)" @pointerup="maskUp($event)" @pointercancel="maskUp($event)"></canvas>
           </div>
         </div>
 
-        <div class="row" x-show="$store.ui.mode !== 'controlnet'">
-          <button @click="pickFile(setInput)" x-text="t('Choose…')"></button>
-          <button @click="useResultAsInput()" :disabled="!hasResult()" x-text="t('Use current result')"></button>
-          <button @click="$store.ui.input = ''" x-show="$store.ui.input" x-text="t('Clear')"></button>
-          <span class="dim" x-show="$store.ui.input" x-text="`${$store.ui.inputW}×${$store.ui.inputH}`"></span>
+        <div class="flow">
+          <button x-show="!scalesInput()" @click="$store.ui.mode === 'controlnet' ? previewEmptyClick() : pickFile(setInput)" x-text="t('Choose…')"></button>
+          <button x-show="$store.ui.mode !== 'controlnet'" @click="useResultAsInput()" :disabled="!hasResult()" x-text="t('Use current result')"></button>
+          <button x-show="$store.ui.mode === 'controlnet'" @click="useInputForControl()" :disabled="!$store.ui.input && !hasResult()" x-text="t('Use input image')"></button>
+          <button x-show="!scalesInput() && ($store.ui.mode === 'controlnet' ? previewSource() : $store.ui.input)" @click="$store.ui.mode === 'controlnet' ? setControlImage('') : ($store.ui.input = '', $store.ui.refs = [])" x-text="t('Clear')"></button>
+          <button class="icon" x-show="scalesInput() && maxPictures() > 1" :class="{ active: picturesHelp }" :aria-expanded="picturesHelp" :title="t('How to use several pictures')" :aria-label="t('How to use several pictures')" @click="picturesHelp = !picturesHelp">?</button>
+          <span class="dim" x-show="$store.ui.input && ['inpaint', 'outpaint'].includes($store.ui.mode)" x-text="`${$store.ui.inputW}×${$store.ui.inputH}`"></span>
+
+          <!-- IMG2IMG and Edit -->
+          <div class="ctl" x-show="scalesInput()" :title="t(INPUT_SIZE_NOTE)"><span x-text="t('Size')"></span>
+            <div class="seg small">
+              <template x-for="x in inputSides()" :key="x">
+                <button :class="{ active: $store.ui.side === x }" @click="$store.ui.side = x" x-text="sideLabel(x)"></button>
+              </template>
+            </div>
+            <span x-show="$store.ui.input" x-text="scalesInput() && $store.ui.input ? `${$store.ui.inputW}×${$store.ui.inputH} → ${outputSize().w}×${outputSize().h}` : ''"></span>
+          </div>
+          <label class="slider" x-show="$store.ui.mode === 'img2img'" :title="t(STRENGTH_NOTE)"><span x-text="t('Strength')"></span>
+            <input type="range" min="0.1" max="1" step="0.05" x-model.number="$store.ui.img2img.strength">
+            <output x-text="$store.ui.img2img.strength.toFixed(2)"></output></label>
+
+          <!-- Inpaint -->
+          <div class="seg small" x-show="$store.ui.mode === 'inpaint'">
+            <button :class="{ active: !$store.ui.inpaint.erase }" @click="$store.ui.inpaint.erase = false" x-text="t('Brush')"></button>
+            <button :class="{ active: $store.ui.inpaint.erase }" @click="$store.ui.inpaint.erase = true" x-text="t('Eraser')"></button>
+          </div>
+          <button x-show="$store.ui.mode === 'inpaint'" @click="maskInvert()" x-text="t('Invert')"></button>
+          <button x-show="$store.ui.mode === 'inpaint'" @click="maskClear()" x-text="t('Clear mask')"></button>
+          <button x-show="$store.ui.mode === 'inpaint'" @click="openMaskEditor()" :disabled="!$store.ui.input" x-text="'⛶ ' + t('Full screen')"></button>
+          <label class="slider" x-show="$store.ui.mode === 'inpaint'"><span x-text="t('Brush size')"></span>
+            <input type="range" min="4" max="400" x-model.number="$store.ui.inpaint.brush">
+            <output x-text="$store.ui.inpaint.brush"></output></label>
+          <label class="slider" x-show="$store.ui.mode === 'inpaint'"><span x-text="t('Denoise')"></span>
+            <input type="range" min="0.3" max="1" step="0.05" x-model.number="$store.ui.inpaint.denoise">
+            <output x-text="$store.ui.inpaint.denoise.toFixed(2)"></output></label>
+
+          <!-- Outpaint -->
+          <template x-for="side in ['left','right','top','bottom']" :key="side">
+            <label class="check" x-show="$store.ui.mode === 'outpaint'"><input type="checkbox" x-model="$store.ui.outpaint[side]"> <span x-text="t(cap(side))"></span></label>
+          </template>
+          <label class="slider" x-show="$store.ui.mode === 'outpaint'" :title="t(FRAME_NOTE)"><span x-text="t('Extend by')"></span>
+            <input type="range" min="64" max="512" step="64" x-model.number="$store.ui.outpaint.px">
+            <output x-text="`${$store.ui.outpaint.px} px`"></output></label>
+
+          <!-- ControlNet -->
+          <label class="check" x-show="$store.ui.mode === 'controlnet' && !['gray', 'tile'].includes(curControl()?.type)"><input type="checkbox" :disabled="!previewSource()" :checked="curControl()?.ready ?? $store.ui.mapGuess"
+            @change="curControl().ready = $event.target.checked"> <span x-text="t('This picture is a ready map')"></span></label>
+          <label class="slider" x-show="$store.ui.mode === 'controlnet' && (!cnPart().builtin || cnPart().control)"><span x-text="t('Strength')"></span>
+            <input type="range" min="0" max="2" step="0.05" :value="curControl()?.strength ?? 1" @input="curControl().strength = Number($el.value)" :disabled="!previewSource()">
+            <output x-text="(curControl()?.strength ?? 1).toFixed(2)"></output></label>
         </div>
-
-        <!-- IMG2IMG -->
-        <template x-if="$store.ui.mode === 'img2img'">
-          <div class="group">
-            <label class="slider"><span x-text="t('Strength')"></span>
-              <input type="range" min="0.1" max="1" step="0.05" x-model.number="$store.ui.img2img.strength">
-              <output x-text="$store.ui.img2img.strength.toFixed(2)"></output></label>
-            <p class="hint" x-text="t('Low keeps the picture, high changes more.')"></p>
-          </div>
-        </template>
-
-        <!-- Edit -->
-        <template x-if="$store.ui.mode === 'edit'">
-          <div class="group">
-            <p class="hint" x-text="t('Write what to change, for example: make it a sunny day; replace the cat with a dog. The model keeps the rest of the picture and draws it anew at the same size.')"></p>
-          </div>
-        </template>
-
-        <!-- Inpaint -->
-        <template x-if="$store.ui.mode === 'inpaint'">
-          <div class="group">
-            <div class="row">
-              <div class="seg small">
-                <button :class="{ active: !$store.ui.inpaint.erase }" @click="$store.ui.inpaint.erase = false" x-text="t('Brush')"></button>
-                <button :class="{ active: $store.ui.inpaint.erase }" @click="$store.ui.inpaint.erase = true" x-text="t('Eraser')"></button>
-              </div>
-              <button @click="maskInvert()" x-text="t('Invert')"></button>
-              <button @click="maskClear()" x-text="t('Clear mask')"></button>
-              <button @click="openMaskEditor()" :disabled="!$store.ui.input" x-text="'⛶ ' + t('Full screen')"></button>
-            </div>
-            <label class="slider"><span x-text="t('Brush size')"></span>
-              <input type="range" min="4" max="400" x-model.number="$store.ui.inpaint.brush">
-              <output x-text="$store.ui.inpaint.brush"></output></label>
-            <label class="slider"><span x-text="t('Denoise')"></span>
-              <input type="range" min="0.3" max="1" step="0.05" x-model.number="$store.ui.inpaint.denoise">
-              <output x-text="$store.ui.inpaint.denoise.toFixed(2)"></output></label>
-            <p class="hint" x-text="t('Paint over the part to redraw. The prompt describes what should appear there.')"></p>
-          </div>
-        </template>
-
-        <!-- Outpaint -->
-        <template x-if="$store.ui.mode === 'outpaint'">
-          <div class="group">
-            <div class="row sides">
-              <template x-for="side in ['left','right','top','bottom']" :key="side">
-                <label class="check"><input type="checkbox" x-model="$store.ui.outpaint[side]"> <span x-text="t(cap(side))"></span></label>
-              </template>
-            </div>
-            <label class="slider"><span x-text="t('Extend by')"></span>
-              <input type="range" min="64" max="512" step="64" x-model.number="$store.ui.outpaint.px">
-              <output x-text="`${$store.ui.outpaint.px} px`"></output></label>
-            <p class="hint" x-text="t('The dashed frame is the original picture; new areas are drawn around it.')"></p>
-          </div>
-        </template>
-
-        <!-- ControlNet -->
-        <template x-if="$store.ui.mode === 'controlnet'">
-          <div class="group">
-            <!-- One strip of control images; the settings below belong to the selected one. -->
-            <div class="ctl-strip">
-              <template x-for="(c, i) in $store.ui.controls" :key="c.id">
-                <div class="ctl-thumb" :class="{ active: $store.ui.selControl === i }" @click="$store.ui.selControl = i"
-                     @dblclick="pickFile((d) => setControlImage(i, d))"
-                     @dragover.prevent @drop.prevent.stop="dropFile($event, (d) => setControlImage(i, d))"
-                     :title="t('Click to select, double-click to choose a picture, or drop one here')">
-                  <img x-show="c.image" :src="c.image" alt="">
-                  <span class="empty" x-show="!c.image" x-text="t('Image')"></span>
-                  <b x-text="(cnPart().types.find((ty) => ty.id === c.type) || {}).label || c.type"></b>
-                  <button class="x" @click.stop="removeControl(i)" :title="t('Remove')">&times;</button>
-                </div>
-              </template>
-              <button class="ctl-add" x-show="$store.ui.controls.length < MAX_CONTROLS" @click="addControl()" :title="t('+ Add control image')">+</button>
-            </div>
-            <template x-if="curControl()">
-              <div class="ctl-opts">
-                <p class="hint" x-show="cnPart().builtin" x-text="t('Without a ControlNet file the map guides an Edit of the picture: strength and stop do not apply, and the model must be able to edit pictures.')"></p>
-                <label class="slider" x-show="!cnPart().builtin"><span x-text="t('Strength')"></span>
-                  <input type="range" min="0" max="2" step="0.05" x-model.number="curControl().strength">
-                  <output x-text="curControl().strength.toFixed(2)"></output></label>
-                <label class="slider" x-show="!cnPart().builtin"><span x-text="t('Stop at')"></span>
-                  <input type="range" min="0" max="1" step="0.05" x-model.number="curControl().stop">
-                  <output x-text="curControl().stop.toFixed(2)"></output></label>
-                <div class="row">
-                  <button @click="pickFile((d) => setControlImage($store.ui.selControl, d))" x-text="t('Choose…')"></button>
-                  <button @click="useInputForControl($store.ui.selControl)" :disabled="!$store.ui.input && !hasResult()" x-text="t('Use input image')"></button>
-                </div>
-              </div>
-            </template>
-          </div>
-        </template>
       </div>
 
 
       <!-- Quantization: Convert -->
-      <div x-show="$store.ui.mode === 'quant' && curSub() === 'Convert'" class="group">
-        <div class="field"><span x-text="t('Source model')"></span>
+      <div x-show="$store.ui.mode === 'quant' && curSub() === 'Convert'" class="group convert">
+        <!-- The list scrolls by itself, so that the format, the main choice here, is always in sight. -->
+        <div class="field source"><div class="row nowrap"><span class="grow" x-text="t('Source model')"></span>
+            <button @click="browseTo($store.ui.quant.dir)" :disabled="$store.ui.running" x-text="t('Choose a file from another folder…')"
+                    :title="t('Sources: bf16, fp16, fp32, fp8 or nvfp4 safetensors, from the models folders or any other folder: nothing is copied. The result is always saved in the models folder of this program.')"></button></div>
           <div class="file-list">
             <template x-for="f in convertSources()" :key="quantKey(f)">
               <label class="file-item" :class="{ active: $store.ui.quant.source === quantKey(f) }">
@@ -383,8 +692,6 @@
             </template>
             <div class="dim" x-show="!convertSources().length" x-text="t('No original files to convert yet.')"></div>
           </div>
-          <button @click="browseTo($store.ui.quant.dir)" :disabled="$store.ui.running" x-text="t('Choose a file from another folder…')"></button>
-          <div class="dim" x-text="t('Sources: bf16, fp16, fp32, fp8 or nvfp4 safetensors, from the models folders or any other folder: nothing is copied. The result is always saved in the models folder of this program.')"></div>
         </div>
         <template x-if="quantSource() && quantSource().path">
           <label class="field"><span x-text="t('What this file is (the result goes to its folder)')"></span>
@@ -393,7 +700,7 @@
             </select></label>
         </template>
 
-        <div class="field"><span x-text="t('Target')"></span>
+        <div class="field"><span x-text="t('Target format')"></span>
           <div class="seg">
             <template x-for="q in QUANT_TARGETS" :key="q.id">
               <button :class="{ active: $store.ui.quant.target === q.id }" @click="$store.ui.quant.target = q.id">
@@ -415,8 +722,8 @@
                 <template x-for="g in [4, 16, 64, 256]" :key="g"><option :value="g" :selected="g === $store.ui.quant.group" x-text="g"></option></template>
               </select></label>
             <label class="field"><span x-text="t('Keep in floating point (regular expression of layer names)')"></span>
-              <textarea rows="3" class="mono" x-model="$store.ui.quant.exclude"></textarea></label>
-            <button class="link" @click="$store.ui.quant.exclude = DEFAULT_EXCLUDE; $store.ui.quant.group = 256" x-text="t('Reset to defaults')"></button>
+              <textarea rows="3" class="mono" x-model="$store.ui.quant.keepFloat" :placeholder="DEFAULT_EXCLUDE"></textarea></label>
+            <button class="link" @click="$store.ui.quant.keepFloat = ''; $store.ui.quant.group = 256" x-text="t('Reset to defaults')"></button>
           </div>
         </details>
         <label class="check"><input type="checkbox" x-model="$store.ui.quant.compareAfter"> <span x-text="t('Check the result against the source when done')"></span></label>
@@ -441,8 +748,8 @@
         </table>
       </div>
 
-      <!-- Setup -->
-      <div x-show="curSub() === 'Setup'" class="group">
+      <!-- Basics -->
+      <div x-show="curSub() === 'Basics'" class="group" :class="{ 'basics-tab': otherKindText() }">
 
         <div class="sizebox" x-show="usesRatio()">
           <div class="size-row">
@@ -460,26 +767,27 @@
           <div class="size-row">
             <span class="role" x-text="t('Size')"></span>
             <div class="seg small grow">
-              <template x-for="x in sides()" :key="x">
-                <button :class="{ active: !$store.ui.custom && $store.ui.side === x }" @click="$store.ui.side = x; $store.ui.custom = null" x-text="sideLabel(x)"></button>
+              <template x-for="x in shapeSides()" :key="x">
+                <button :class="{ active: !$store.ui.custom && activeSide() === x }" @click="$store.ui.side = x; $store.ui.custom = null" x-text="shapeLabel(x)"></button>
               </template>
             </div>
           </div>
           <div class="size-row">
             <span class="role"></span>
-            <input type="number" class="wh" :step="model().size.align" :min="model().size.align" :value="pickedSize().w"
+            <input type="number" class="wh" :step="alignNow()" :min="alignNow()" :value="pickedSize().w"
                    @change="setCustom('w', $event.target.value)" :title="t('Width')">
             <span>×</span>
-            <input type="number" class="wh" :step="model().size.align" :min="model().size.align" :value="pickedSize().h"
+            <input type="number" class="wh" :step="alignNow()" :min="alignNow()" :value="pickedSize().h"
                    @change="setCustom('h', $event.target.value)" :title="t('Height')">
             <span class="dim" x-text="`${(pickedSize().w * pickedSize().h / 1e6).toFixed(1)} MP` + ($store.ui.custom ? ` · ${t('custom')}` : '')"></span>
-            <span class="dim grow right" x-text="`${t('multiples of')} ${model().size.align} · ${t('max side')} ${model().size.maxSide}`"></span>
+            <span class="dim grow right" x-show="$store.ui.mode === 'video'" x-text="clipInfo()"></span>
+            <span class="dim grow right" x-show="$store.ui.mode !== 'video'" x-text="`${t('multiples of {n}').replace('{n}', model().size.align)} · ${t('up to')} ${(model().size.maxSide ** 2 / 1e6).toFixed(1)} MP` + (model().size.long ? ` · ${t('max side')} ${model().size.long}` : '')"></span>
           </div>
         </div>
         <p class="hint" x-show="!usesRatio()" x-text="sizeNote()"></p>
 
         <div class="count-seed">
-          <label class="field"><span x-text="t('Images')"></span>
+          <label class="field"><span x-text="t($store.ui.mode === 'video' ? 'Videos' : 'Images')"></span>
             <input type="number" min="1" max="32" x-model.number="$store.ui.count"></label>
           <div class="field"><span x-text="t('Seed')"></span>
             <div class="row nowrap">
@@ -495,7 +803,7 @@
           </div>
         </div>
 
-        <label class="field"><span x-text="t('Negative prompt')"></span>
+        <label class="field" x-show="$store.ui.mode !== 'video' || $store.ui.cfg > 1"><span x-text="t('Negative prompt')"></span>
           <textarea rows="2" x-model="$store.ui.negative" :disabled="model().cfg === 1 && $store.ui.cfg <= 1"
                     :placeholder="$store.ui.cfg <= 1 ? t('Not used at CFG 1 (Turbo)') : t('What to avoid')"></textarea>
         </label>
@@ -503,8 +811,8 @@
         <div class="estimate">
           <span x-text="estimateText()"></span>
           <button class="link" x-show="fasterText()" x-text="fasterText()" @click="useFaster()" :disabled="$store.ui.running"></button>
-          <div class="warn-line" x-show="vulkanTooBig()" x-text="'⚠ ' + t('This size often fails on a small graphics card with Vulkan: choose 768 or smaller')"></div>
         </div>
+        <p class="hint at-bottom" x-show="otherKindText()" x-text="otherKindText()"></p>
       </div>
 
       <!-- Styles -->
@@ -562,6 +870,7 @@
   <button id="picMenuOpen" @click="picMenuDo(openViewer)" x-text="t('Open large')"></button>
   <button id="picMenuCopy" @click="picMenuDo(copyPicture)" x-text="t('Copy')"></button>
   <button @click="picMenuDo(savePictureAs)" x-text="t('Save a copy')"></button>
+  <button id="picMenuEnlarge" @click="picMenuDo(toUpscale)" x-text="t('Enlarge')"></button>
 </div>
 
 <dialog id="maskEditor" class="editor" x-effect="$store.ui.maskEditor ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
@@ -579,7 +888,7 @@
     <button @click="maskInvert()" x-text="t('Invert')"></button>
     <button @click="maskClear()" x-text="t('Clear mask')"></button>
     <label class="check"><input type="checkbox" x-model="$store.ui.showMask"> <span x-text="t('Show mask')"></span></label>
-    <span class="dim grow" x-text="t('Brush [ ], B brush, E eraser, Ctrl+Z undo, Esc close')"></span>
+    <span class="dim grow" x-text="t('Brush size [ ], B brush, E eraser, Ctrl+Z undo, Esc close')"></span>
     <button class="primary" @click="closeMaskEditor()" x-text="t('Done')"></button>
   </div>
   <div class="editor-area" id="edArea">
@@ -650,7 +959,6 @@
       </div>
       <button class="x" @click="closePictures()" :title="t('Close')">&times;</button>
     </div>
-    <p class="pics-error" x-show="$store.ui.pics && $store.ui.pics.error" x-text="$store.ui.pics && $store.ui.pics.error"></p>
     <div class="pic-tiles" x-show="$store.ui.pics && !$store.ui.pics.day"
          :class="$store.ui.pics && ($store.ui.pics.year === OTHER ? '' : $store.ui.pics.month ? 'month' : 'year')">
       <template x-for="d in pictureTiles()" :key="d.key">
@@ -668,7 +976,8 @@
     </div>
     <div class="pic-one" x-show="shownPicture()">
       <div class="pic-frame">
-        <canvas id="allBig"></canvas>
+        <canvas id="allBig" x-show="!isVideo((shownPicture() || {}).file)"></canvas>
+        <template x-if="isVideo((shownPicture() || {}).file)"><video class="all-video" controls loop playsinline :src="picURL(shownPicture(), 'file')"></video></template>
         <button class="view-btn view-prev" x-show="$store.ui.pics && $store.ui.pics.cur > 0" @click="showPicture($store.ui.pics.cur - 1)" :title="t('Previous')">&#8249;</button>
         <button class="view-btn view-next" x-show="$store.ui.pics && $store.ui.pics.cur + 1 < $store.ui.pics.list.length" @click="showPicture($store.ui.pics.cur + 1)" :title="t('Next')">&#8250;</button>
       </div>
@@ -679,8 +988,8 @@
           <template x-for="r in shownSettings()" :key="r.name"><div><dt x-text="t(r.name)"></dt><dd x-text="r.value"></dd></div></template>
         </dl>
         <div class="row">
-          <button class="primary" @click="useSettings(shownParams()); closePictures()" x-text="t('Use these settings')"></button>
-          <button @click="if (shown) { asInput(shown.canvas); closePictures() }" x-text="t('To input')"></button>
+          <button class="primary" x-show="!isVideo((shownPicture() || {}).file)" @click="useSettings(shownParams()); closePictures()" x-text="t('Use these settings')"></button>
+          <button x-show="!isVideo((shownPicture() || {}).file)" @click="if (shown) { asInput(shown.canvas); closePictures() }" x-text="t('To input')"></button>
           <button @click="shown && savePictureAs('shown')" x-text="t('Save a copy')"></button>
         </div>
       </div>
@@ -698,89 +1007,19 @@
     </div>
     <p class="hint" x-text="t('FrugalSDCPP does not download models. Get each file from its official page, put it into the folder shown, then press Check again.')"></p>
     <template x-for="p in $store.ui.getParts" :key="p.role">
-      <section class="get-item"><b x-text="t(p.role)"></b> · <span x-text="`${t('Put it into')}: models/${ROLE_DIR[p.role]}`"></span></section>
+      <section class="get-item"><b x-text="t(p.role)"></b> <span x-text="`${t('Put it into')}: ${[].concat(ROLE_DIR[p.role]).map((d) => 'models/' + d).join(', ')}`"></span>
+        <template x-for="x in getSources(p.role)" :key="x.id"><div>• <a :href="x.page" target="_blank" rel="noopener" x-text="t(x.name)"></a></div></template></section>
     </template>
-    <p class="hint"><span x-text="t('Models we tested (others can work too)')"></span>:
-      <template x-for="m in MOCK.models.filter((x) => !x.generic)" :key="m.id"><span><a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> (<span x-text="t(m.role)"></span>); </span></template></p>
+    <section class="get-item" x-show="$store.ui.getParts.some((p) => p.role === 'Model') && advised().length">
+      <b x-text="`${t('Suits this PC')}: ${[HW().gpu ? `${HW().gpu}${HW().vramGB ? ` ${HW().vramGB} GB` : ''}` : HW().cpu, `${HW().ramGB} GB RAM`].join(', ')}`"></b>
+      <template x-for="m in advised()" :key="m.id"><div>• <a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> <b x-text="adviceFor(m)"></b><span x-text="m.role ? `, ${t(m.role)}` : ''"></span></div></template>
+      <p class="hint" x-text="t('The page has the original file: make int8 or int4 of it on the Quantization tab.')"></p>
+    </section>
+    <p class="hint" x-show="$store.ui.getParts.some((p) => p.role === 'Model') && alsoTested().length"><span x-text="t(advised().length ? 'Also tested: slow on this PC or too large for it' : 'Models we tested (others can work too)')"></span>:
+      <template x-for="m in alsoTested()" :key="m.id"><span><a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> <span x-text="m.role ? `(${t(m.role)})` : ''"></span>; </span></template></p>
     <div class="row">
       <button class="primary" @click="recheckFiles()" x-text="t('Check again')"></button>
     </div>
-  </div>
-</dialog>
-
-<dialog id="settings" x-effect="$store.ui.settingsOpen ? ($el.open || $el.showModal()) : ($el.open && $el.close())"
-        @close="$store.ui.settingsOpen = false" @click="$event.target === $el && $el.close()">
-  <div class="dialog-body">
-    <div class="dialog-head">
-      <h2 x-text="t('Settings')"></h2>
-      <button class="x" @click="$el.closest('dialog').close()" :title="t('Close')">&times;</button>
-    </div>
-
-    <section>
-      <h3 x-text="t('Dock')"></h3>
-      <div class="field">
-        <div class="seg">
-          <button :class="{ active: $store.ui.dock === 'right' }" @click="$store.ui.dock = 'right'" x-text="t('Right')"></button>
-          <button :class="{ active: $store.ui.dock === 'left' }" @click="$store.ui.dock = 'left'" x-text="t('Left')"></button>
-          <button :class="{ active: $store.ui.dock === 'collapsed' }" @click="$store.ui.dock = 'collapsed'" x-text="t('Collapsed')"></button>
-          <button :class="{ active: $store.ui.dock === 'window' }" @click="openDockWindow()" x-text="t('Separate window')"></button>
-        </div>
-      </div>
-    </section>
-
-    <section>
-      <h3 x-text="t('Engine and hardware')"></h3>
-      <p class="dim" x-text="hwText()"></p>
-      <p class="dim" x-show="buildText()" x-text="buildText()"></p>
-      <p class="dim" x-show="sdcppOffer() && $store.ui.offerLater">
-        <button class="link" @click="$store.ui.offerLater = false; $store.ui.settingsOpen = false" x-text="t('A faster engine for your NVIDIA card')"></button></p>
-      <p class="dim"><span x-text="pcTestText()"></span>
-        <button class="link" :disabled="$store.ui.running || !pcTestReady()" @click="$store.ui.settingsOpen = false; pcTest()" x-text="t('Check this PC')"></button></p>
-      <div class="two">
-        <label class="field"><span x-text="t('Backend')"></span>
-          <select :value="($store.ui.sdcpp && $store.ui.sdcpp.choice) || 'auto'" @change="setBackend($event.target.value)"
-            :disabled="!($store.ui.sdcpp && $store.ui.engine.server) || $store.ui.running">
-            <option value="auto" x-text="t('Auto (recommended)')"></option>
-            <template x-for="b in (($store.ui.sdcpp && $store.ui.sdcpp.available) || [])" :key="b">
-              <option :value="b" :selected="$store.ui.sdcpp.choice === b" x-text="BACKEND_NAMES[b] || b"></option>
-            </template>
-          </select></label>
-        <label class="field"><span x-text="t('CPU threads')"></span>
-          <input type="number" min="1" :max="HW().threads" :value="$store.ui.threads || ''" :placeholder="t('Auto (recommended)') + ': ' + HW().threads"
-            @change="setThreads($event.target)" :disabled="!$store.ui.engine.server || $store.ui.running"></label>
-      </div>
-      <label class="check"><input type="checkbox" :checked="$store.ui.vaeTiling" :disabled="$store.ui.vaeTilingFixed" @change="setTiling($event.target.checked)"> <span x-text="t('VAE tiling (less memory, needed on 2 GB GPUs)') + ($store.ui.vaeTilingFixed ? ' · ' + t('always on for this card: without it Vulkan fails') : '')"></span></label>
-      <label class="check"><input type="checkbox" x-model="$store.ui.livePreview"> <span x-text="t('Live preview while generating')"></span></label>
-      <label x-show="$store.ui.livePreview && ditPart().have"><span x-text="t('Preview decoder')"></span>
-        <select @change="setTae($event.target.value)">
-          <option value="" :selected="!taeOf()" x-text="t('Built in (rough, takes no time)')"></option>
-          <option value="vae" :selected="taeOf() === 'vae'" x-text="t('The VAE of the picture (exact, slower)')"></option>
-          <template x-for="f in inFolder('vae')" :key="f.file"><option :value="f.file" :selected="taeOf() === f.file" x-text="f.file"></option></template>
-        </select></label>
-      <label class="check" x-show="$store.ui.livePreview && taeFile()"><input type="checkbox" :checked="taeDecode()" @change="setTaeDecode($event.target.checked)">
-        <span x-text="t('Decode the finished picture with this file too (faster, lower quality)')"></span></label>
-    </section>
-
-    <section>
-      <h3 x-text="t('Folders')"></h3>
-      <label class="field"><span x-text="t('Also look in (one folder per line, e.g. ComfyUI or Fooocus models)')"></span>
-        <textarea rows="2" :value="$store.ui.extraDirs.join('\n')" @change="setFolders($event.target)" placeholder="D:\ComfyUI\models"
-          :disabled="!$store.ui.engine.server || $store.ui.running"></textarea></label>
-      <div class="bad" x-show="$store.ui.foldersError" x-text="$store.ui.foldersError"></div>
-        <label class="field"><span x-text="t('Save images to')"></span>
-          <input type="text" readonly :value="$store.ui.outputDir || t('not saved: the engine is off')"
-            :title="t('Set by output_dir in config.json; each day gets its own folder')"></label>
-    </section>
-
-    <section>
-      <h3 x-text="t('Language')"></h3>
-      <div class="seg">
-        <template x-for="l in $store.i18n.list" :key="l.code">
-          <button :class="{ active: $store.ui.lang === l.code }" @click="$store.ui.lang = l.code" x-text="l.name"></button>
-        </template>
-      </div>
-      <p class="muted" x-text="t('Found a mistake in your language? Fix lang/<code>.json and send a pull request on GitHub.')"></p>
-    </section>
   </div>
 </dialog>
 </body>

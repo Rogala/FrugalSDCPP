@@ -23,10 +23,31 @@ func TestParseDevice(t *testing.T) {
 		{"load_backend: loaded CPU backend from D:\\x\\sdcpp\\cpu\\ggml-cpu-alderlake.dll\n", Device{Backend: "CPU", CPUKind: "alderlake"}},
 		{"load_backend: loaded CPU backend from /t/sdcpp/cpu/libggml-cpu-haswell.so\n", Device{Backend: "CPU", CPUKind: "haswell"}},
 		{"", Device{Backend: "CPU"}},
+		// Two cards: the one with more memory, whichever comes first.
+		{"ggml_cuda_init: found 2 CUDA devices:\n  Device 0: NVIDIA GeForce GT 1030, compute capability 6.1, VMM: yes, VRAM: 2047 MiB\n" +
+			"  Device 1: NVIDIA GeForce RTX 5060, compute capability 12.0, VMM: yes, VRAM: 8150 MiB\n",
+			Device{Backend: "CUDA", Name: "NVIDIA GeForce RTX 5060", VRAMMB: 8150, Compute: 12}},
+		{"ggml_cuda_init: found 2 CUDA devices:\n  Device 0: NVIDIA GeForce RTX 5060, compute capability 12.0, VMM: yes, VRAM: 8150 MiB\n" +
+			"  Device 1: NVIDIA GeForce GT 1030, compute capability 6.1, VMM: yes, VRAM: 2047 MiB\n",
+			Device{Backend: "CUDA", Name: "NVIDIA GeForce RTX 5060", VRAMMB: 8150, Compute: 12}},
+		// A built-in chip never goes before a card.
+		{"ggml_vulkan: 0 = Intel(R) UHD Graphics 730 (Intel Corporation) | uma: 1 | fp16: 1\nggml_vulkan: 1 = NVIDIA GeForce GT 1030 (NVIDIA) | uma: 0 | fp16: 0 | matrix cores: none\n",
+			Device{Backend: "Vulkan", Name: "NVIDIA GeForce GT 1030", Matrix: "none"}},
 	}
 	for _, c := range cases {
-		if got := parseDevice(c.log); got != c.want {
+		if got := parseDevice(c.log, nil); got != c.want {
 			t.Errorf("parseDevice(%q) = %+v, want %+v", c.log, got, c.want)
 		}
+	}
+}
+
+// The Vulkan log does not tell the memory: it comes from the driver.
+func TestParseDeviceTwoVulkanCards(t *testing.T) {
+	log := "ggml_vulkan: 0 = NVIDIA GeForce GT 1030 (NVIDIA) | uma: 0 | fp16: 0 | matrix cores: none\n" +
+		"ggml_vulkan: 1 = NVIDIA GeForce RTX 5060 (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | matrix cores: KHR_coopmat\n"
+	mb := map[string]int{"NVIDIA GeForce GT 1030": 2048, "NVIDIA GeForce RTX 5060": 8192}
+	want := Device{Backend: "Vulkan", Name: "NVIDIA GeForce RTX 5060", VRAMMB: 8192, FP16: true, BF16: true, Matrix: "KHR_coopmat"}
+	if got := parseDevice(log, func(name string) int { return mb[name] }); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

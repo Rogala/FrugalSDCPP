@@ -75,3 +75,21 @@ func TestGallery(t *testing.T) {
 		t.Fatalf("thumbnail: %+v %v", c, err)
 	}
 }
+
+// A raw picture of the engine carries its own "parameters"; the ones Save adds stand first and count.
+func TestReadHeadTwoParameters(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 4))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	for _, text := range []string{"engine", "ours"} {
+		var err error
+		if data, err = withText(data, "parameters", text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w, h, params := readHead(bytes.NewReader(data)); w != 8 || h != 4 || params != "ours" {
+		t.Fatalf("got %dx%d %q", w, h, params)
+	}
+}

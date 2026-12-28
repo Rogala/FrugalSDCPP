@@ -1,0 +1,38 @@
+diff --git a/src/model/te/llm.hpp b/src/model/te/llm.hpp
+index 9d9aed5..45cbaa0 100644
+--- a/src/model/te/llm.hpp
++++ b/src/model/te/llm.hpp
+@@ -135,6 +135,7 @@ namespace LLM {
+         bool final_norm                 = true;
+         bool rms_norm_add               = false;
+         bool qwen35_gguf                = false;
++        bool gemma3_gguf                = true;
+         bool normalize_input            = false;
+         int64_t vocab_size              = 152064;
+         int64_t max_position_embeddings = 128000;
+@@ -404,6 +405,11 @@ namespace LLM {
+             if ((arch == LLMArch::QWEN3 || arch == LLMArch::QWEN3_VL) && config.num_layers == 28) {
+                 config.num_heads = 16;
+             }
++            if (arch == LLMArch::GEMMA3_12B) {
++                // GGUF renames the norms around the MLP and stores the unit offset inside every norm weight.
++                config.gemma3_gguf  = tensor_storage_map.count(prefix + ".model.layers.0.pre_feedforward_layernorm.weight") == 0;
++                config.rms_norm_add = !config.gemma3_gguf;
++            }
+             if (arch == LLMArch::QWEN3_5) {
+                 config.qwen35_gguf  = tensor_storage_map.count(prefix + ".model.layers.0.linear_attn.A") > 0;
+                 config.rms_norm_add = !config.qwen35_gguf;
+@@ -1930,11 +1936,11 @@ namespace LLM {
+             : arch(config.arch),
+               sliding_attention(0),
+               has_layer_scalar(config.layer_scalar) {
+-            if (config.arch == LLMArch::GEMMA4_12B) {
++            if (config.arch == LLMArch::GEMMA4_12B || (config.arch == LLMArch::GEMMA3_12B && !config.gemma3_gguf)) {
+                 post_attention_norm_name = "post_attention_layernorm";
+                 pre_ffw_norm_name        = "pre_feedforward_layernorm";
+                 post_ffw_norm_name       = "post_feedforward_layernorm";
+-            } else if (config.arch == LLMArch::GEMMA3_12B || config.arch == LLMArch::GEMMA4_12B) {
++            } else if (config.arch == LLMArch::GEMMA3_12B) {
+                 post_attention_norm_name = "post_attention_norm";       // attn_post_norm
+                 pre_ffw_norm_name        = "post_attention_layernorm";  // ffn_norm
+                 post_ffw_norm_name       = "post_ffw_norm";             // ffn_post_norm

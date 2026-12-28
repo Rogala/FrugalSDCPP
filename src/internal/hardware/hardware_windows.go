@@ -116,19 +116,19 @@ func gpus() []GPU {
 	}
 	for _, g := range out {
 		if g.Vendor == "nvidia" {
-			addCompute(out, nvidiaSMI())
+			addCompute(out, askSMI("name,compute_cap,driver_version"))
 			break
 		}
 	}
 	return out
 }
 
-// nvidiaSMI asks NVIDIA's own tool, which comes with the driver, for the generation of each card; "" without it.
-func nvidiaSMI() string {
+// askSMI asks NVIDIA's own tool, which comes with the driver, for some fields of each card; "" without it.
+func askSMI(fields string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "nvidia-smi.exe"),
-		"--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader")
+		"--query-gpu="+fields, "--format=csv,noheader,nounits")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	b, err := cmd.Output()
 	if err != nil {

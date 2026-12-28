@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"frugalsdcpp/internal/engine"
 	st "frugalsdcpp/internal/safetensors"
 )
 
@@ -56,6 +57,8 @@ func Browse(dir string) (Listing, error) {
 		}
 		if folder {
 			l.Folders = append(l.Folders, Folder{Name: name, Path: p})
+		} else if n, _ := st.Part(name); n > 1 { // a model in parts is one row
+			continue
 		} else if f, err := Outside(p); err == nil {
 			l.Files = append(l.Files, f)
 		}
@@ -78,8 +81,9 @@ func Outside(p string) (File, error) {
 	p = filepath.Clean(p)
 	f := readHeader(p, info)
 	f.Path, f.Name = p, filepath.ToSlash(p)
-	f.SizeGB = math.Round(float64(info.Size())/1e7) / 100
-	f.Ours = strings.Contains(filepath.Base(p), "_sdengine_")
+	f.SizeGB = math.Round(float64(engine.SizeOf(p))/1e7) / 100
+	_, f.Parts = st.Part(p)
+	f.Ours = isOurs(filepath.Base(p))
 	return f, nil
 }
 

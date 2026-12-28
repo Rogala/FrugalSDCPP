@@ -41,14 +41,17 @@ func CompareProgress(pathA, pathB string, match *regexp.Regexp, progress func(do
 		if progress != nil && !progress(i, len(mods)) {
 			return nil, ErrCanceled
 		}
-		if _, ok := b.ByName[m+".weight"]; !ok || (match != nil && !match.MatchString(m)) {
+		if match != nil && !match.MatchString(m) {
 			continue
 		}
-		wa, oa, ia, err := DequantWeight(a, m)
+		wb, ob, ib, ok, err := referenceWeight(b, m)
 		if err != nil {
 			return nil, err
 		}
-		wb, ob, ib, err := DequantWeight(b, m)
+		if !ok {
+			continue
+		}
+		wa, oa, ia, err := DequantWeight(a, m)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +59,7 @@ func CompareProgress(pathA, pathB string, match *regexp.Regexp, progress func(do
 			continue
 		}
 		fa, _ := moduleFormat(a, m)
-		fb, _ := moduleFormat(b, m)
+		fb, _ := moduleFormat(b, sourceName(b, m))
 		var num, den, dot, na float64
 		for i := range wa {
 			x, y := float64(wa[i]), float64(wb[i])

@@ -3,8 +3,14 @@
 package quant
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path"
@@ -14,10 +20,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"frugalsdcpp/internal/convert"
 	"frugalsdcpp/internal/engine"
+	st "frugalsdcpp/internal/safetensors"
+	"frugalsdcpp/internal/upscale"
 )
 
 // File is a model file in one of the model folders.
@@ -28,33 +37,188 @@ type File struct {
 	SizeGB float64 `json:"size_gb"`
 	Format string  `json:"format"` // bf16, fp8, int8, mixed, int4, ...
 	Layers int     `json:"layers"`
-	Arch   string  `json:"arch"` // the same for all files of one architecture (convert.Summary.Arch)
-	Ours   bool    `json:"ours"` // written by FrugalSDCPP (its metadata says so)
+	Arch   string  `json:"arch"`            // the same for all files of one architecture (convert.Summary.Arch)
+	Parts  int     `json:"parts,omitempty"` // a model in several files: how many; the engine cannot read it as it is
+	Sign   string  `json:"sign"`            // finds the file in the model rules (convert.Summary.Sign)
+	// Shapes and Mark tell apart models of one sign (convert.Summary).
+	Shapes map[string][]int64 `json:"shapes,omitempty"`
+	Mark   []float64          `json:"mark,omitempty"`
+	Ours   bool               `json:"ours"` // written by FrugalSDCPP (its metadata says so)
 	// Out is the converted size in GB per mode (int8, mixed, int4); empty when the file cannot be a source.
 	Out map[string]float64 `json:"out,omitempty"`
+	// Print finds a LoRA in the model rules whatever its name (loraPrint); LoRAs have nothing else here.
+	Print string `json:"print,omitempty"`
+	// Upscale: the file belongs to Upscale and makes no pictures by itself (SeedVR2, RelayVSR and their VAEs, see upscale.Kind).
+	Upscale string `json:"upscale,omitempty"`
+}
+
+// printBytes of the middle and of the end of a LoRA's weights are hashed: another name or other metadata change nothing.
+// The end alone is not enough: anima-turbo-lora-v0.2 ends with a layer of zeros, and so may any LoRA.
+const printBytes = 64 << 10
+
+var prints sync.Map // headerKey -> string
+
+func loraPrint(p string, info os.FileInfo) string {
+	key := headerKey{p, info.Size(), info.ModTime().UnixNano()}
+	if v, ok := prints.Load(key); ok {
+		return v.(string)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var n [8]byte // the length of the safetensors header, the weights start after it
+	if _, err := f.ReadAt(n[:], 0); err != nil {
+		return ""
+	}
+	start := int64(binary.LittleEndian.Uint64(n[:])) + 8
+	if start < 8 || start >= info.Size() {
+		return ""
+	}
+	var b []byte
+	for _, at := range []int64{start + (info.Size()-start)/2, max(start, info.Size()-printBytes)} {
+		part, err := io.ReadAll(io.NewSectionReader(f, at, printBytes))
+		if err != nil {
+			return ""
+		}
+		b = append(b, part...)
+	}
+	v := "" // nothing but zeros tells nothing
+	if len(bytes.Trim(b, "\x00")) > 0 {
+		sum := sha256.Sum256(b)
+		v = hex.EncodeToString(sum[:])[:16]
+	}
+	prints.Store(key, v)
+	return v
+}
+
+// CacheFile keeps what was read from the files between runs; empty: only in memory. A big library on a hard disk is read
+// for a minute and more after each start without it.
+var CacheFile string
+
+// program is this very build of the program: another one may find more in the same files, so it reads them anew. A version
+// number raised by hand was forgotten once, and the Video tab had no model (user, 2026-12-25).
+var program = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
+})
+
+type cached struct {
+	Path string    `json:"path"`
+	Size int64     `json:"size"`
+	Time time.Time `json:"time"`
+	File File      `json:"file"`
+}
+type cacheData struct {
+	Program string   `json:"program"`
+	Files   []cached `json:"files"`
+}
+
+var (
+	cacheOnce  sync.Once
+	cacheMu    sync.Mutex
+	cacheDirty atomic.Bool
+)
+
+func loadCache() {
+	b, err := os.ReadFile(CacheFile)
+	var c cacheData
+	if err != nil || json.Unmarshal(b, &c) != nil || c.Program != program() {
+		return
+	}
+	for _, f := range c.Files {
+		headers.Store(headerKey{f.Path, f.Size, f.Time.UnixNano()}, f.File)
+	}
+}
+
+// saveCache writes the files that still are as they were read. A failure costs only time at the next start.
+func saveCache() {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	c := cacheData{Program: program()}
+	headers.Range(func(k, v any) bool {
+		key := k.(headerKey)
+		if info, err := os.Stat(key.path); err == nil && info.Size() == key.size && info.ModTime().UnixNano() == key.time {
+			c.Files = append(c.Files, cached{key.path, key.size, info.ModTime(), v.(File)})
+		}
+		return true
+	})
+	b, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(CacheFile), 0o755)
+	if tmp := CacheFile + ".tmp"; os.WriteFile(tmp, b, 0o644) == nil {
+		_ = os.Rename(tmp, CacheFile)
+	}
 }
 
 // List reads the headers of the .safetensors files in dirs.
 func List(dirs engine.Dirs) []File {
-	var out []File
+	if CacheFile != "" {
+		cacheOnce.Do(loadCache)
+		defer func() {
+			if cacheDirty.Swap(false) {
+				saveCache()
+			}
+		}()
+	}
+	type item struct{ kind, name string }
+	var items []item
 	for kind, names := range dirs.List() {
-		if kind == "loras" || kind == "vae" {
-			continue // LoRAs and VAEs are small and stay as they are
+		if kind == "upscale_models" { // small, they stay as they are
+			continue
 		}
 		for _, name := range names {
-			p, err := dirs.Find(kind, name)
+			items = append(items, item{kind, name})
+		}
+	}
+	// A big library is read by several at once: 130 files take most of a minute one by one on a hard disk.
+	found := make([]*File, len(items))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for i, it := range items {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			p, err := dirs.Find(it.kind, it.name)
 			if err != nil {
-				continue
+				return
 			}
 			info, err := os.Stat(p)
 			if err != nil {
-				continue
+				return
 			}
-			f := File{Kind: kind, Name: name, SizeGB: math.Round(float64(info.Size())/1e7) / 100}
-			f.Ours = strings.Contains(name, "_sdengine_")
+			f := File{Kind: it.kind, Name: it.name, SizeGB: math.Round(float64(engine.SizeOf(p))/1e7) / 100}
+			_, f.Parts = st.Part(p)
+			if it.kind == "loras" { // small, they stay as they are
+				f.Print = loraPrint(p, info)
+				found[i] = &f
+				return
+			}
+			f.Ours = isOurs(it.name)
 			h := readHeader(p, info)
-			f.Format, f.Layers, f.Arch, f.Out = h.Format, h.Layers, h.Arch, h.Out
-			out = append(out, f)
+			f.Format, f.Layers, f.Arch, f.Sign, f.Shapes, f.Mark, f.Out, f.Upscale = h.Format, h.Layers, h.Arch, h.Sign, h.Shapes, h.Mark, h.Out, h.Upscale
+			if it.kind == "vae" || it.kind == "latent_upscale_models" {
+				f.Out = nil // small, it stays as it is: listed for its sign
+			}
+			found[i] = &f
+		}()
+	}
+	wg.Wait()
+	var out []File
+	for _, f := range found {
+		if f != nil {
+			out = append(out, *f)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -72,11 +236,11 @@ var headers sync.Map // headerKey -> File
 type headerKey struct {
 	path string
 	size int64
-	time time.Time
+	time int64
 }
 
 func readHeader(p string, info os.FileInfo) File {
-	key := headerKey{p, info.Size(), info.ModTime()}
+	key := headerKey{p, info.Size(), info.ModTime().UnixNano()}
 	if f, ok := headers.Load(key); ok {
 		return f.(File)
 	}
@@ -84,7 +248,7 @@ func readHeader(p string, info os.FileInfo) File {
 	if err != nil {
 		return File{Format: "unreadable"} // not kept: the file may still be copied
 	}
-	f := File{Kind: kindOf(p), Format: s.Format, Layers: s.Layers, Arch: s.Arch}
+	f := File{Kind: kindOf(p), Format: s.Format, Layers: s.Layers, Arch: s.Arch, Sign: s.Sign, Shapes: s.Shapes, Mark: s.Mark, Upscale: upscale.Kind(p)}
 	if sizes, err := convert.OutputSizes(p); err == nil {
 		f.Out = map[string]float64{}
 		for m, n := range sizes {
@@ -92,6 +256,7 @@ func readHeader(p string, info os.FileInfo) File {
 		}
 	}
 	headers.Store(key, f)
+	cacheDirty.Store(true)
 	return f
 }
 
@@ -342,4 +507,10 @@ func compare(a, b string, progress func(done, total int) bool) ([][]string, erro
 		rows = append(rows, []string{"Identical int8 codes", fmt.Sprintf("%.2f %%", 100*sumSame/float64(nSame))})
 	}
 	return rows, nil
+}
+
+// isOurs tells a file made by this program by its name; files made before the
+// tag became "fsdcpp" carry "sdengine".
+func isOurs(name string) bool {
+	return strings.Contains(name, "_fsdcpp_") || strings.Contains(name, "_sdengine_")
 }

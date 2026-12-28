@@ -1,0 +1,53 @@
+diff --git a/src/core/cuda/i8_gemm.cu b/src/core/cuda/i8_gemm.cu
+index a06bb56..d497399 100644
+--- a/src/core/cuda/i8_gemm.cu
++++ b/src/core/cuda/i8_gemm.cu
+@@ -216,7 +216,7 @@ namespace sd_i8_cutlass {
+     struct DenseTypes {
+         static constexpr bool kSplit = false;
+         static constexpr bool kGated = false;
+-        static constexpr bool kBias  = !PackedW4;
++        static constexpr bool kBias  = true;
+         using Weight                 = std::conditional_t<PackedW4, cutlass::int4b_t, int8_t>;
+         using Tile                   = typename Config::Tile;
+         using Warp                   = typename Config::Warp;
+@@ -230,7 +230,7 @@ namespace sd_i8_cutlass {
+         using Store                  = cutlass::epilogue::threadblock::VisitorAuxStore<Map, float, cutlass::FloatRoundStyle::round_to_nearest, cute::Stride<int64_t, cute::_1, int64_t>>;
+         using Add                    = cutlass::epilogue::threadblock::VisitorCompute<AddBias, float, float, cutlass::FloatRoundStyle::round_to_nearest>;
+         using Biased                 = cutlass::epilogue::threadblock::Sm80EVT<Add, ScaleW, Row>;
+-        using Epilogue               = cutlass::epilogue::threadblock::Sm80EVT<Store, std::conditional_t<kBias, Biased, ScaleW>>;
++        using Epilogue               = cutlass::epilogue::threadblock::Sm80EVT<Store, Biased>;
+         using Kernel                 = typename cutlass::gemm::kernel::DefaultGemmWithVisitor<
+             int8_t,
+             cutlass::layout::RowMajor,
+@@ -506,7 +506,7 @@ SDI8CudaGemmPlan* sd_cuda_i8_gemm_prepare_split(ggml_backend_dev_t device, int64
+     return prepare_gemm(device, rows, 2 * n, k, SDI8GemmActivation::Swiglu, workspace, false, true, 2 * n);
+ }
+ ggml_status sd_cuda_i8_gemm_execute(SDI8CudaGemmPlan* plan, const int8_t* x, const int8_t* w, const float* xs, const float* ws, float* out, void* scratch, cudaStream_t stream, const float* bias) {
+-    if (bias && (plan->activation != SDI8GemmActivation::None || plan->packed_w4))
++    if (bias && plan->activation != SDI8GemmActivation::None)
+         return GGML_STATUS_FAILED;
+     return plan->launch(*plan, x, w, xs, ws, out, scratch, stream, nullptr, nullptr, bias);
+ }
+diff --git a/src/core/cuda/w4.cu b/src/core/cuda/w4.cu
+index 6f17aa9..3adcf80 100644
+--- a/src/core/cuda/w4.cu
++++ b/src/core/cuda/w4.cu
+@@ -304,7 +304,7 @@ namespace SD_CUDA_NAMESPACE {
+             size_t gemm_bytes = 0;
+ #ifdef SD_CUDA_W4_CUTLASS
+             if (plan->mma) {
+-                if (!op.bias && aligned(dst, 16) && aligned(op.weight_scale, 16))
++                if (aligned(op.bias, 16) && aligned(dst, 16) && aligned(op.weight_scale, 16))
+                     plan->gemm = sd_cuda_i8_gemm_prepare(ggml_backend_get_device(backend), ggml_nrows(dst), dst->ne[0], op.input->ne[0], SDI8GemmActivation::None, &gemm_bytes, true);
+                 plan->mma = plan->gemm != nullptr;
+                 if (plan->gemm && gemm_bytes == 0)
+@@ -345,7 +345,7 @@ namespace SD_CUDA_NAMESPACE {
+             auto* plan = static_cast<Plan*>(state);
+             if (plan->gemm) {
+                 auto* workspace = scratch ? reinterpret_cast<char*>(scratch) + plan->gemm_offset : nullptr;
+-                if (sd_cuda_i8_gemm_execute(plan->gemm, reinterpret_cast<const int8_t*>(x), reinterpret_cast<const int8_t*>(w), xs, ws, output, workspace, stream) != GGML_STATUS_SUCCESS)
++                if (sd_cuda_i8_gemm_execute(plan->gemm, reinterpret_cast<const int8_t*>(x), reinterpret_cast<const int8_t*>(w), xs, ws, output, workspace, stream, bias) != GGML_STATUS_SUCCESS)
+                     return GGML_STATUS_FAILED;
+             } else
+ #endif

@@ -2,4 +2,7 @@
 /sdcpp/
 /outputs/
 /logs/
+/ffmpeg/
+/video-temp/
 /models/**/*.safetensors
+/models/**/*.pth

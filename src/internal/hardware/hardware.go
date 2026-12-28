@@ -5,6 +5,7 @@ package hardware
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -54,17 +55,38 @@ func Now(dir string) Live {
 	return Live{FreeRAMGB: gb(freeRAM()), FreeDiskGB: gb(freeDisk(dir)), Battery: onBattery()}
 }
 
+// smallRadeon is how Windows names the graphics inside older Ryzen processors: "AMD Radeon(TM) Graphics",
+// "AMD Radeon(TM) Vega 8 Graphics". Cards and the newer, faster chips have a model: "Radeon RX 6600", "Radeon 780M Graphics".
+var smallRadeon = regexp.MustCompile(`(?i)^(AMD )?Radeon(\(TM\))?( (RX )?Vega \d+)? Graphics$`)
+
+// Small tells the graphics inside an older Ryzen processor: no faster than the processor's own cores (Ryzen 5 5600H: Z-Image
+// 194-206 s against 186-189, Anima 87 against 82), and the driver of 2022 crashes on the int8 text encoder (2026-12-26).
+// Linux gives no name, only the memory set aside for it, 512 MB as a rule.
+func (g GPU) Small() bool {
+	return g.Vendor == "amd" && (smallRadeon.MatchString(g.Name) || g.Name == "AMD Radeon" && g.VRAMMB > 0 && g.VRAMMB <= 1024)
+}
+
 // BestGPU is the card worth computing on: NVIDIA first, then AMD, the larger memory first; nil if there is none
 // (an Intel graphics chip is slower than the processor's own cores for this work).
 func (i Info) BestGPU() *GPU {
 	var best *GPU
-	rank := map[string]int{"nvidia": 2, "amd": 1}
+	rank := func(g *GPU) int {
+		switch {
+		case g.Vendor == "nvidia":
+			return 3
+		case g.Vendor == "amd" && !g.Small():
+			return 2
+		case g.Vendor == "amd":
+			return 1
+		}
+		return 0
+	}
 	for k := range i.GPUs {
 		g := &i.GPUs[k]
-		if rank[g.Vendor] == 0 {
+		if rank(g) == 0 {
 			continue
 		}
-		if best == nil || rank[g.Vendor] > rank[best.Vendor] || rank[g.Vendor] == rank[best.Vendor] && g.VRAMMB > best.VRAMMB {
+		if best == nil || rank(g) > rank(best) || rank(g) == rank(best) && g.VRAMMB > best.VRAMMB {
 			best = g
 		}
 	}
@@ -88,6 +110,29 @@ func addCompute(list []GPU, csv string) {
 			}
 		}
 	}
+}
+
+// MainNVIDIA is the UUID of the NVIDIA card with the most memory when there are several, else "". A UUID and not a number:
+// CUDA counts the cards from the fastest, nvidia-smi by their slots.
+func MainNVIDIA() string { return mainCard(askSMI("uuid,memory.total")) }
+
+// mainCard reads "GPU-3a1f..., 8188" per card.
+func mainCard(csv string) string {
+	best, most, cards := "", 0, 0
+	for _, line := range strings.Split(csv, "\n") {
+		id, mem, ok := strings.Cut(strings.TrimSpace(line), ",")
+		mb, err := strconv.Atoi(strings.TrimSpace(mem))
+		if !ok || err != nil || !strings.HasPrefix(id, "GPU-") {
+			continue
+		}
+		if cards++; mb > most {
+			best, most = id, mb
+		}
+	}
+	if cards < 2 {
+		return ""
+	}
+	return best
 }
 
 // parseSMI reads the cards from

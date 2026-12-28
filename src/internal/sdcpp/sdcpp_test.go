@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -30,6 +31,7 @@ func TestChoose(t *testing.T) {
 		{[]hardware.GPU{{Vendor: "nvidia", VRAMMB: 2048, Compute: 3.5}}, "vulkan"},                   // Kepler
 		{[]hardware.GPU{{Vendor: "nvidia", VRAMMB: 8192, Compute: 8.6, Driver: "472.12"}}, "vulkan"}, // too old for CUDA 12
 		{[]hardware.GPU{{Vendor: "amd", VRAMMB: 8192}}, "vulkan"},
+		{[]hardware.GPU{{Name: "AMD Radeon(TM) Graphics", Vendor: "amd", VRAMMB: 512}}, "cpu"},
 	}
 	with := t.TempDir() // a Linux folder with our CUDA build
 	server := Server(with, Builds["cuda12"])
@@ -183,7 +185,83 @@ func TestBetter(t *testing.T) {
 	server := Server(dir, Builds["cuda12"])
 	os.MkdirAll(filepath.Dir(server), 0o755)
 	os.WriteFile(server, nil, 0o755)
-	if b := Better(nv, dir); b != nil {
+	pin := Builds["cuda12"]
+	if pin.Stamp == "" {
+		t.Skip("no build of ours for this system")
+	}
+	stamp := func(s string) {
+		os.WriteFile(filepath.Join(filepath.Dir(server), "patches.stamp"), []byte(s+"\n"), 0o644)
+	}
+	if Better(nv, dir) == nil {
+		t.Error("the official build without a stamp: no update offered")
+	}
+	stamp(pin.Stamp)
+	if Better(nv, dir) != nil {
 		t.Error("offered although it is installed")
+	}
+	stamp("0123456789ab")
+	if Better(nv, dir) != nil {
+		t.Error("an unknown (newer or own) build must be left alone")
+	}
+}
+
+// The new build waits beside the old one and takes its place only in Settle.
+func TestSettle(t *testing.T) {
+	dir, b := t.TempDir(), Build{Name: "cuda12", Stamp: "new"}
+	put := func(folder, text string) {
+		os.MkdirAll(filepath.Join(dir, folder), 0o755)
+		os.WriteFile(filepath.Join(dir, folder, exe("sd-server")), []byte(text), 0o755)
+	}
+	read := func() string { s, _ := os.ReadFile(Server(dir, b)); return string(s) }
+	put("cuda12", "old")
+	if done, err := Settle(dir, b, 0); done || err != nil || !Outdated(dir, b) {
+		t.Fatal("nothing to settle yet, and the old build is outdated:", done, err)
+	}
+	put(".new-cuda12", "new")
+	if Outdated(dir, b) || read() != "old" {
+		t.Error("the update is downloaded: no second offer, the old one still runs")
+	}
+	if done, err := Settle(dir, b, 0); !done || err != nil || read() != "new" {
+		t.Error("not settled:", done, err, read())
+	}
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 {
+		t.Error("folders left behind:", left)
+	}
+}
+
+// Windows renames a folder although a program runs from it, but does not delete it: the swap works, the running engine
+// goes on, and what is left of its folder goes the next time.
+func TestSettleRunning(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only")
+	}
+	dir, b := t.TempDir(), Build{Name: "cuda12", Stamp: "new"}
+	ping, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "ping.exe"))
+	if err != nil {
+		t.Skip(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "cuda12"), 0o755)
+	os.WriteFile(Server(dir, b), ping, 0o755)
+	os.MkdirAll(filepath.Join(dir, ".new-cuda12"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".new-cuda12", exe("sd-server")), []byte("new"), 0o755)
+	cmd := exec.Command(Server(dir, b), "-n", "60", "127.0.0.1")
+	if err := cmd.Start(); err != nil {
+		t.Skip(err)
+	}
+	done, err := Settle(dir, b, 0)
+	if s, _ := os.ReadFile(Server(dir, b)); !done || err != nil || string(s) != "new" {
+		t.Error("not swapped:", done, err)
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	Settle(dir, b, 0)
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Error("folders left behind:", left)
+	}
+	// Off in the middle of a swap: the old build comes back.
+	os.Rename(filepath.Join(dir, "cuda12"), filepath.Join(dir, ".old-cuda12"))
+	if Settle(dir, b, 0); !Installed(dir, b) {
+		t.Error("the old build did not come back")
 	}
 }

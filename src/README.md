@@ -34,5 +34,5 @@ See `web/lang/README.md`: fix a mistake in your language or add a new one and se
 `sd-server.exe` is [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT). The builds in
 `../sdcpp/cpu/` and `../sdcpp/vulkan/` carry our patches (faster int8 on processors, a faster Anima preview,
 ControlNet-LLLite for Anima); the patches and how to build them are in the `sdcpp-patches/` folder of the
-[FrugalSDCPP repository](https://github.com/Rogala/FrugalSDCPP). With an NVIDIA card FrugalSDCPP downloads the
-official CUDA build. The official stable-diffusion.cpp builds work as well, without those additions.
+[FrugalSDCPP repository](https://github.com/Rogala/FrugalSDCPP). With an NVIDIA card FrugalSDCPP downloads our
+CUDA build, with the same patches. The official stable-diffusion.cpp builds work as well, without those additions.

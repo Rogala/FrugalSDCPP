@@ -248,3 +248,34 @@ func TestConvertLegacyScaledFP8(t *testing.T) {
 		t.Fatalf("int8 scale %v does not match the scaled weights (max %v)", maxS, maxW)
 	}
 }
+
+// The signs must be the ones doc/model-rules/signs.py prints: the model rules are filled with it.
+func TestSign(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, order []string, shapes map[string][]int64) string {
+		data := map[string][]float32{}
+		for n, s := range shapes {
+			c := int64(1)
+			for _, d := range s {
+				c *= d
+			}
+			data[n] = make([]float32, c)
+		}
+		p := filepath.Join(dir, name)
+		writeModel(t, p, data, shapes, order)
+		return p
+	}
+	te := write("te.safetensors", []string{"model.layers.0.mlp.weight", "model.layers.0.norm.weight", "model.norm.weight", "model.q.weight"},
+		map[string][]int64{"model.layers.0.mlp.weight": {4, 2}, "model.layers.0.norm.weight": {8}, "model.norm.weight": {8}, "model.q.weight": {4}})
+	vae := write("vae.safetensors", []string{"decoder.conv_in.weight", "decoder.conv_in.bias"},
+		map[string][]int64{"decoder.conv_in.weight": {2, 2, 3, 3}, "decoder.conv_in.bias": {2}})
+	for p, want := range map[string]string{te: "e1ec32831a-8", vae: "ve2145d92b9"} {
+		s, err := Describe(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Sign != want {
+			t.Errorf("%s: sign %s, want %s", filepath.Base(p), s.Sign, want)
+		}
+	}
+}
