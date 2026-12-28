@@ -12,6 +12,23 @@ Everything runs on your PC; nothing is sent anywhere.
 > FrugalSDCPP is not an official part of stable-diffusion.cpp. Problems with FrugalSDCPP belong
 > [here](https://github.com/Rogala/FrugalSDCPP/issues), not in the stable-diffusion.cpp repository.
 
+<p align="center"><img src="docs/window.jpg" width="880" alt="The FrugalSDCPP window: Z-Image Turbo int4 on a processor"></p>
+
+**Made with it** (Z-Image Turbo, Anima, Ideogram 4.6 and Krea 2 with a watercolour LoRA; our own int8 or int4 files):
+
+![Four pictures: a coffee shop, an anime girl in a yellow raincoat, a lighthouse poster, a watercolour fox](docs/pictures.jpg)
+
+**A picture changed by one sentence** (FLUX.2 klein, "The same street … but now it is a bright sunny summer day"):
+
+<p><img src="docs/edit.jpg" width="640" alt="The same street at night and by day"></p>
+
+**A video from words** (LTX-2.3 int4 on an RTX 5060 8 GB). This is a part of it, small and silent;
+[the whole one](https://huggingface.co/spaces/FrugalSDCPP/README/resolve/main/video-fox-15s.mp4) is 15 seconds, 1280×704, with sound:
+
+![A red fox walks through a snowy forest](docs/video.webp)
+
+Ready int8 and int4 models, and the times on all our PCs: [huggingface.co/FrugalSDCPP](https://huggingface.co/FrugalSDCPP).
+
 ## What it does
 
 - **Six modes:** Create, IMG2IMG, Inpaint, Outpaint, ControlNet and Edit (change a picture by a sentence). You see only
