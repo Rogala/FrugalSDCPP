@@ -27,7 +27,7 @@ Everything runs on your PC; nothing is sent anywhere.
 
 ![A red fox walks through a snowy forest](docs/video.webp)
 
-Ready int8 and int4 models, and the times on all our PCs: [huggingface.co/FrugalSDCPP](https://huggingface.co/FrugalSDCPP).
+Ready int8 and int4 models, **all made straight from the original full bf16 weights**, and the times on all our PCs: [huggingface.co/FrugalSDCPP](https://huggingface.co/FrugalSDCPP).
 
 ## What it does
 
@@ -49,6 +49,7 @@ Ready int8 and int4 models, and the times on all our PCs: [huggingface.co/Frugal
   in `models/upscale_models`.
 - An honest time estimate for your PC before you press Start; it learns from your own pictures.
 - **Gallery:** all your pictures, by year, month and day; any of them gives its settings back.
+- **260+ styles by [Pixaroma](https://www.youtube.com/@pixaroma)** on the Styles tab, used with the author's permission. Thank you!
 - The interface in 9 languages; each picture keeps its prompt and settings inside the PNG (the Fooocus / A1111 form).
 
 ## Start

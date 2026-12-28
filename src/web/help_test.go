@@ -11,9 +11,10 @@ import (
 )
 
 // The help is one file per language, help/<code>.html. Each must have the chapters, the lists and tables, and the button
-// names [[...]] of the English one, and every button name must be a text of the interface.
+// names [[...]] of the English one, and every button name must be a text of the interface. A link is allowed only in the one
+// form below (a new tab), and must be the same in every language.
 func TestHelp(t *testing.T) {
-	tags, names := regexp.MustCompile(`</?\w+(?: id="\w+")?>`), regexp.MustCompile(`\[\[(.+?)\]\]`)
+	tags, names := regexp.MustCompile(`</?\w+(?: id="\w+")?>|<a href="https://[^"<>]+" target="_blank" rel="noopener">`), regexp.MustCompile(`\[\[(.+?)\]\]`)
 	block := regexp.MustCompile(`^</?(h2|h3|p|ul|ol|li|table|tr|th|td)\b`)
 	read := func(code string) (blocks, inline, buttons []string) {
 		b, err := fs.ReadFile(Files, "help/"+code+".html")
@@ -55,7 +56,7 @@ func TestHelp(t *testing.T) {
 			t.Errorf("help/%s.html: chapters, lists or tables differ from help/en.html", l.Code)
 		}
 		if !reflect.DeepEqual(in, inline) {
-			t.Errorf("help/%s.html: <b>, <i>, <code> or <kbd> differ from help/en.html", l.Code)
+			t.Errorf("help/%s.html: <b>, <i>, <code>, <kbd> or links differ from help/en.html", l.Code)
 		}
 		if !reflect.DeepEqual(bu, buttons) {
 			t.Errorf("help/%s.html: the button names [[...]] differ from help/en.html", l.Code)
