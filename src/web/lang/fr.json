@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "La page contient le fichier original : faites-en un int8 ou int4 dans l'onglet de quantification.",
   "Also tested: slow on this PC or too large for it": "Aussi testés : lents sur ce PC ou trop gros pour lui",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "Pour de grands changements, choisissez 1024 : à une taille plus petite, ce modèle n'en fait que de petits.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "L'int4 de ce modèle peut laisser une mosaïque sur l'image : Qwen-Image 2.1 Turbo modifie plus proprement."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "L'int4 de ce modèle peut laisser une mosaïque sur l'image : Qwen-Image 2.1 Turbo modifie plus proprement.",
+  "FrugalSDCPP {version} is out": "FrugalSDCPP {version} est sortie",
+  "Update": "Mettre à jour",
+  "What is new": "Nouveautés",
+  "Download page": "Page de téléchargement",
+  "Version": "Version",
+  "this is the newest version": "c'est la version la plus récente",
+  "Check for a new version": "Chercher une nouvelle version",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Chercher une nouvelle version sur GitHub au démarrage (rien sur vous ni votre PC n'est envoyé)",
+  "Unpacking and checking…": "Décompression et vérification…",
+  "Starts again when the work in progress is done…": "Redémarrera à la fin du travail en cours…",
+  "Starting again…": "Redémarrage…",
+  "This copy cannot update itself: unpack the new version over it.": "Cette copie ne peut pas se mettre à jour seule : décompressez la nouvelle version par-dessus.",
+  "Models, pictures and settings stay as they are.": "Les modèles, les images et les réglages restent tels quels.",
+  "The update did not work, this version stays": "La mise à jour a échoué, cette version reste",
+  "Could not ask GitHub": "Impossible d'interroger GitHub",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} est installée"
 }

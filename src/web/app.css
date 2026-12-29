@@ -586,6 +586,9 @@ dialog p, .settings-body p { margin: 0; }
 .convert .file-item { padding: 4px 8px; }
 .convert .file-item > .grow { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; }
 .convert .file-item > .grow b { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.update-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 14px; margin: 0; }
+.update-card > .grow { flex: 1 1 260px; }
+.sdcpp-card.update-card progress { width: 180px; }
 .sdcpp-card progress { width: 60%; vertical-align: middle; }
 .sdcpp-card .sdcpp-actions { margin-top: 6px; }
 

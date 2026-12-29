@@ -4,6 +4,7 @@ package engine
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,18 +96,59 @@ func SaveServerChoice(path, build string) error {
 	return os.WriteFile(path, out, 0o644)
 }
 
+//go:embed default.json
+var defaultConfig []byte
+
+// WriteDefaultConfig makes config.json at path when there is none.
+func WriteDefaultConfig(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(defaultConfig)
+	return errors.Join(err, f.Close())
+}
+
+// ChecksUpdates tells whether the program looks for a newer version at the start; "check_updates": false switches it off.
+func ChecksUpdates(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	var file struct {
+		Engine struct {
+			Check *bool `json:"check_updates"`
+		} `json:"engine"`
+	}
+	err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &file)
+	return err != nil || file.Engine.Check == nil || *file.Engine.Check
+}
+
+// SaveCheckUpdates writes "check_updates" in config.json and leaves the rest of the file as the person wrote it.
+func SaveCheckUpdates(path string, on bool) error {
+	return saveValue(path, "check_updates", `true|false`, strconv.FormatBool(on))
+}
+
 // SaveThreads writes "threads" in config.json (0: all logical processors) and leaves the rest of the file as the
 // person wrote it.
 func SaveThreads(path string, n int) error {
+	return saveValue(path, "threads", `-?\d+`, strconv.Itoa(n))
+}
+
+// saveValue replaces the value of name in the "engine" part, or adds it there; old is the pattern of a value.
+func saveValue(path, name, old, value string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	if re := regexp.MustCompile(`("threads"\s*:\s*)-?\d+`); re.Match(data) {
-		data = re.ReplaceAll(data, []byte("${1}"+strconv.Itoa(n)))
+	if re := regexp.MustCompile(`("` + name + `"\s*:\s*)(?:` + old + `)`); re.Match(data) {
+		data = re.ReplaceAll(data, []byte("${1}"+value))
 	} else if re := regexp.MustCompile(`("engine"\s*:\s*\{)`); re.Match(data) {
-		data = re.ReplaceAll(data, []byte("${1}\n    \"threads\": "+strconv.Itoa(n)+","))
+		data = re.ReplaceAll(data, []byte("${1}\n    \""+name+"\": "+value+","))
 	} else {
 		return fmt.Errorf("%s has no \"engine\" settings to change", path)
 	}

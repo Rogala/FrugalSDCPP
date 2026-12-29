@@ -101,6 +101,15 @@
         </div>
       </template>
     </div>
+    <!-- A newer FrugalSDCPP: one line with its buttons. -->
+    <div class="sdcpp-card update-card" x-show="updateShown()" x-cloak>
+      <span class="grow"><b x-text="t('FrugalSDCPP {version} is out').replace('{version}', upd().version)"></b>
+        <span class="dim" x-text="updateText()"></span></span>
+      <progress x-show="upd().state === 'downloading'" :value="upd().done || 0" :max="upd().total || 1"></progress>
+      <button x-show="upd().supported && !updating()" :disabled="$store.ui.running" @click="updateStart()" x-text="t('Update')"></button>
+      <a :href="upd().page" target="_blank" rel="noopener" x-text="t(upd().supported ? 'What is new' : 'Download page')"></a>
+      <button class="link" x-show="!updating()" @click="$store.ui.updateLater = upd().version" x-text="t('Later')"></button>
+    </div>
     <div class="sdcpp-card test-card" x-show="pcTestOffer()" x-cloak>
       <b x-text="t('First start: a test of this PC')"></b>
       <div class="dim" x-text="hwText()"></div>
@@ -212,6 +221,16 @@
             </select></label>
           <label class="check" x-show="$store.ui.livePreview && taeFile() && !clipTiny()"><input type="checkbox" :checked="taeDecode()" @change="setTaeDecode($event.target.checked)">
             <span x-text="t('Decode the finished picture with this file too (faster, lower quality)')"></span></label>
+        </section>
+
+        <section x-show="upd().current">
+          <h3 x-text="t('Version')"></h3>
+          <p><span x-text="'FrugalSDCPP ' + upd().current"></span>
+            <span class="dim" x-show="upd().checked && !upd().version" x-text="'· ' + t('this is the newest version')"></span>
+            <button class="link" x-show="upd().version" @click="$store.ui.updateLater = ''; $store.ui.settingsOpen = false" x-text="t('FrugalSDCPP {version} is out').replace('{version}', upd().version)"></button></p>
+          <button x-show="!upd().version" :disabled="$store.ui.updateLooking" @click="updateLook()" x-text="t('Check for a new version')"></button>
+          <label class="check"><input type="checkbox" :checked="upd().check" @change="updateCheck($event.target)">
+            <span x-text="t('Look for a new version on GitHub at the start (nothing about you or your PC is sent)')"></span></label>
         </section>
 
         <section>

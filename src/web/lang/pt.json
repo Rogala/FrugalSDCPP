@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "A página tem o arquivo original: faça dele um int8 ou int4 na aba de quantização.",
   "Also tested: slow on this PC or too large for it": "Também testados: lentos neste PC ou grandes demais para ele",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "Para grandes mudanças escolha 1024: em tamanho menor este modelo só faz pequenas.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "O int4 deste modelo pode deixar um mosaico na imagem: o Qwen-Image 2.1 Turbo edita com mais limpeza."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "O int4 deste modelo pode deixar um mosaico na imagem: o Qwen-Image 2.1 Turbo edita com mais limpeza.",
+  "FrugalSDCPP {version} is out": "Saiu o FrugalSDCPP {version}",
+  "Update": "Atualizar",
+  "What is new": "Novidades",
+  "Download page": "Página de download",
+  "Version": "Versão",
+  "this is the newest version": "esta é a versão mais nova",
+  "Check for a new version": "Procurar uma nova versão",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Procurar uma nova versão no GitHub ao iniciar (nada sobre você ou seu PC é enviado)",
+  "Unpacking and checking…": "Descompactando e verificando…",
+  "Starts again when the work in progress is done…": "Reinicia quando o trabalho atual terminar…",
+  "Starting again…": "Reiniciando…",
+  "This copy cannot update itself: unpack the new version over it.": "Esta cópia não consegue se atualizar sozinha: descompacte a nova versão por cima dela.",
+  "Models, pictures and settings stay as they are.": "Modelos, imagens e configurações ficam como estão.",
+  "The update did not work, this version stays": "A atualização não funcionou, esta versão continua",
+  "Could not ask GitHub": "Não foi possível consultar o GitHub",
+  "FrugalSDCPP {version} is installed": "O FrugalSDCPP {version} foi instalado"
 }

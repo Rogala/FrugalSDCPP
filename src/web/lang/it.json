@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "La pagina contiene il file originale: ricavane int8 o int4 nella scheda di quantizzazione.",
   "Also tested: slow on this PC or too large for it": "Provati anche: lenti su questo PC o troppo grandi",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "Per grandi modifiche scegli 1024: a dimensioni minori questo modello ne fa solo di piccole.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "L'int4 di questo modello può lasciare un mosaico sull'immagine: Qwen-Image 2.1 Turbo modifica in modo più pulito."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "L'int4 di questo modello può lasciare un mosaico sull'immagine: Qwen-Image 2.1 Turbo modifica in modo più pulito.",
+  "FrugalSDCPP {version} is out": "È uscita FrugalSDCPP {version}",
+  "Update": "Aggiorna",
+  "What is new": "Novità",
+  "Download page": "Pagina di download",
+  "Version": "Versione",
+  "this is the newest version": "questa è la versione più recente",
+  "Check for a new version": "Cerca una nuova versione",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Cerca una nuova versione su GitHub all'avvio (non viene inviato nulla su di te o sul tuo PC)",
+  "Unpacking and checking…": "Estrazione e controllo…",
+  "Starts again when the work in progress is done…": "Si riavvia al termine del lavoro in corso…",
+  "Starting again…": "Riavvio…",
+  "This copy cannot update itself: unpack the new version over it.": "Questa copia non può aggiornarsi da sola: estrai la nuova versione sopra di essa.",
+  "Models, pictures and settings stay as they are.": "Modelli, immagini e impostazioni restano come sono.",
+  "The update did not work, this version stays": "L'aggiornamento non è riuscito, resta questa versione",
+  "Could not ask GitHub": "Impossibile contattare GitHub",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} è installata"
 }

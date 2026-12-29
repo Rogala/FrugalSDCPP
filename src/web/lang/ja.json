@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "ページにあるのは元のファイルです。量子化タブで int8 または int4 に変換してください。",
   "Also tested: slow on this PC or too large for it": "ほかにテスト済み：このPCでは遅いか、大きすぎます",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "大きな変更には 1024 を選んでください。小さいサイズでは、このモデルは小さな変更しかできません。",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "このモデルの int4 は画像にモザイクが残ることがあります。Qwen-Image 2.1 Turbo のほうがきれいに編集できます。"
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "このモデルの int4 は画像にモザイクが残ることがあります。Qwen-Image 2.1 Turbo のほうがきれいに編集できます。",
+  "FrugalSDCPP {version} is out": "FrugalSDCPP {version} が公開されました",
+  "Update": "更新",
+  "What is new": "新機能",
+  "Download page": "ダウンロードページ",
+  "Version": "バージョン",
+  "this is the newest version": "最新バージョンです",
+  "Check for a new version": "新しいバージョンを確認",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "起動時に GitHub で新しいバージョンを確認する（あなたや PC の情報は送信されません）",
+  "Unpacking and checking…": "展開して確認しています…",
+  "Starts again when the work in progress is done…": "実行中の作業が終わると再起動します…",
+  "Starting again…": "再起動しています…",
+  "This copy cannot update itself: unpack the new version over it.": "このコピーは自動更新できません。新しいバージョンを上書きで展開してください。",
+  "Models, pictures and settings stay as they are.": "モデル、画像、設定はそのまま残ります。",
+  "The update did not work, this version stays": "更新できませんでした。このバージョンのまま使えます",
+  "Could not ask GitHub": "GitHub に問い合わせできませんでした",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} をインストールしました"
 }

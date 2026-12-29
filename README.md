@@ -4,9 +4,9 @@
 
 **Pictures for weak PCs: a processor only, or a small graphics card (2–4 GB). Videos with sound from 8 GB.**
 A simple browser interface on top of [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (sdcpp).
-Everything runs on your PC; nothing is sent anywhere.
+Everything runs on your PC; your prompts and pictures are never sent anywhere.
 
-> **BETA (0.3.0-beta).** It works on the PCs we have, but not yet on every PC. If something goes wrong, press
+> **BETA (0.3.1-beta).** It works on the PCs we have, but not yet on every PC. If something goes wrong, press
 > **Report a problem** under the Start button: it opens a GitHub issue with your PC and settings filled in.
 >
 > FrugalSDCPP is not an official part of stable-diffusion.cpp. Problems with FrugalSDCPP belong
@@ -83,6 +83,27 @@ Ready int8 and int4 models, **all made straight from the original full bf16 weig
 6. Write what you want to see and press **Start**.
 
 Close the black `FrugalSDCPP` window to stop it.
+
+### Update to a new version
+
+**From 0.3.1 on:** when a new version is out, a line at the top of the page says so. Press **Update**: FrugalSDCPP
+downloads it, checks it against its SHA-256, replaces its own files and starts again. Your models, pictures, settings, the
+CUDA engine and FFmpeg stay as they are.
+
+**From 0.3.0, once by hand:**
+
+1. Close the black `FrugalSDCPP` window.
+2. Open the new archive and copy everything **from inside** its `FrugalSDCPP` folder into your old `FrugalSDCPP` folder. Agree to
+   replace the files. The archive has no models of yours, no pictures and no settings, so nothing of yours is replaced.
+
+On Linux: `tar -xzf FrugalSDCPP-*-linux-x64.tar.gz` in the folder where your `FrugalSDCPP` folder is. With Docker the same; then
+start the container again.
+
+**To go back** after an update by the button: the old version lies in `previous/`. Close the program and copy the files from there
+over the new ones.
+
+At the start the program asks GitHub whether there is a new version, once a day; nothing about you or your PC is sent. You can
+switch it off in **Settings → Version**.
 
 ### Linux (x86-64)
 
@@ -167,10 +188,11 @@ new 1024×1024 picture 4–18 s, depending on the model.
 |---|---|
 | `FrugalSDCPP.exe` | the program: double-click it |
 | `run_FrugalSDCPP.bat` | starts `FrugalSDCPP.exe`, for those used to ComfyUI's `run_*.bat` (Windows only) |
-| `config.json` | settings: the engine, the model folders, the output folder |
+| `config.json` | settings: the engine, the model folders, the output folder; the program makes it at the first start |
 | `sdcpp/` | stable-diffusion.cpp, the engine that draws: `cpu/` and `vulkan/` come with FrugalSDCPP, `cuda12/` is downloaded |
 | `models/` | your model files, one folder per kind (see `models/README.md`) |
 | `outputs/` | your pictures, one folder per day: `outputs/2026-12-19/00001-create-42.png`; **Gallery** in the program shows them, to everyone who can open it |
+| `previous/` | the files of the version before the last update, only after an update by the button |
 | `logs/` | the engine's log, for when something goes wrong |
 | `src/` | the source code (you do not need it to use the program); `src/README.md` tells how to build it |
 

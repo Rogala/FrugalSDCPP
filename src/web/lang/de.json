@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "Auf der Seite liegt die Originaldatei: daraus im Tab „Quantisierung“ int8 oder int4 machen.",
   "Also tested: slow on this PC or too large for it": "Auch getestet: auf diesem PC langsam oder zu groß für ihn",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "Für große Änderungen 1024 wählen: bei kleinerer Größe macht dieses Modell nur kleine.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 dieses Modells kann ein Mosaik im Bild hinterlassen: Qwen-Image 2.1 Turbo bearbeitet sauberer."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 dieses Modells kann ein Mosaik im Bild hinterlassen: Qwen-Image 2.1 Turbo bearbeitet sauberer.",
+  "FrugalSDCPP {version} is out": "FrugalSDCPP {version} ist da",
+  "Update": "Aktualisieren",
+  "What is new": "Was ist neu",
+  "Download page": "Download-Seite",
+  "Version": "Version",
+  "this is the newest version": "das ist die neueste Version",
+  "Check for a new version": "Nach einer neuen Version suchen",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Beim Start auf GitHub nach einer neuen Version suchen (es wird nichts über Sie oder Ihren PC gesendet)",
+  "Unpacking and checking…": "Wird entpackt und geprüft…",
+  "Starts again when the work in progress is done…": "Startet neu, sobald die laufende Arbeit fertig ist…",
+  "Starting again…": "Startet neu…",
+  "This copy cannot update itself: unpack the new version over it.": "Diese Kopie kann sich nicht selbst aktualisieren: Entpacken Sie die neue Version darüber.",
+  "Models, pictures and settings stay as they are.": "Modelle, Bilder und Einstellungen bleiben, wie sie sind.",
+  "The update did not work, this version stays": "Die Aktualisierung hat nicht geklappt, diese Version bleibt",
+  "Could not ask GitHub": "GitHub konnte nicht gefragt werden",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} ist installiert"
 }

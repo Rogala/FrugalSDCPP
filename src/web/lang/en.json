@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "The page has the original file: make int8 or int4 of it on the Quantization tab.",
   "Also tested: slow on this PC or too large for it": "Also tested: slow on this PC or too large for it",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "For big changes choose 1024: at a smaller size this model makes only small ones.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.",
+  "FrugalSDCPP {version} is out": "FrugalSDCPP {version} is out",
+  "Update": "Update",
+  "What is new": "What is new",
+  "Download page": "Download page",
+  "Version": "Version",
+  "this is the newest version": "this is the newest version",
+  "Check for a new version": "Check for a new version",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Look for a new version on GitHub at the start (nothing about you or your PC is sent)",
+  "Unpacking and checking…": "Unpacking and checking…",
+  "Starts again when the work in progress is done…": "Starts again when the work in progress is done…",
+  "Starting again…": "Starting again…",
+  "This copy cannot update itself: unpack the new version over it.": "This copy cannot update itself: unpack the new version over it.",
+  "Models, pictures and settings stay as they are.": "Models, pictures and settings stay as they are.",
+  "The update did not work, this version stays": "The update did not work, this version stays",
+  "Could not ask GitHub": "Could not ask GitHub",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} is installed"
 }

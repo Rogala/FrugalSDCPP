@@ -23,6 +23,7 @@ import (
 	"frugalsdcpp/internal/quant"
 	"frugalsdcpp/internal/sdclient"
 	"frugalsdcpp/internal/sdcpp"
+	"frugalsdcpp/internal/update"
 	"frugalsdcpp/internal/version"
 	"frugalsdcpp/web"
 )
@@ -40,8 +41,20 @@ func runUI(args []string) {
 	open := fls.Bool("open", true, "open the UI in the default browser")
 	fls.Usage = func() { usage(); fls.PrintDefaults() }
 	_ = fls.Parse(args)
+	exe, err := os.Executable() // asked now: after an update Linux would name the file that was replaced
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if err := update.Recover(filepath.Dir(exe)); err != nil {
+		fmt.Fprintln(os.Stderr, "an update was cut short and the old version is not whole:", err)
+	}
 	if *config == "" {
 		*config = defaultConfig()
+		// The archives have no config.json, so that unpacking a new version over the old one keeps the person's settings.
+		if err := engine.WriteDefaultConfig(*config); err != nil {
+			fmt.Fprintln(os.Stderr, "no settings file:", err)
+		}
 	}
 
 	var files fs.FS = web.Files
@@ -49,7 +62,16 @@ func runUI(args []string) {
 		files = os.DirFS(*dir)
 	}
 
-	ln, err := listenFree(*addr, 20)
+	again := os.Getenv(update.AddrEnv) // started by the update: the page that is open waits at this address
+	var ln net.Listener
+	for end := time.Now().Add(15 * time.Second); again != ""; time.Sleep(200 * time.Millisecond) {
+		if ln, err = net.Listen("tcp", again); err == nil || time.Now().After(end) {
+			break
+		}
+	}
+	if ln == nil {
+		ln, err = listenFree(*addr, 20)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -63,6 +85,19 @@ func runUI(args []string) {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	if apiSrv.HomeDir != "" {
+		check := engine.ChecksUpdates(*config)
+		apiSrv.Updater = update.New(exe, apiSrv.HomeDir, apiSrv.SdcppDir, check)
+		listen := ln.Addr().String()
+		apiSrv.Restart = func(fail string) {
+			_ = srv.Close() // frees the port
+			if err := update.StartAgain(exe, listen, fail); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1) // the page cannot be reached any more: the window must not look alive
+			}
+		}
+		go apiSrv.Updater.Watch()
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -75,13 +110,14 @@ func runUI(args []string) {
 	url := fmt.Sprintf("http://%s/", displayAddr(ln.Addr()))
 	fmt.Printf("FrugalSDCPP %s UI: %s (close this window or press Ctrl+C to stop)\n", version.Version, url)
 	fmt.Printf("Problems: %s\n", version.Issues)
-	if *open {
+	if *open && again == "" {
 		openBrowser(url)
 	}
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+	select {} // closed by Restart, which ends this process or becomes the new one
 }
 
 // isolated lets the page use threads in WebAssembly (the nets that make depth and pose maps): browsers allow that only

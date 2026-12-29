@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "页面上是原始文件：请在量化标签页中把它转换为 int8 或 int4。",
   "Also tested: slow on this PC or too large for it": "也已测试：在这台电脑上较慢或太大",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "要做大的改动请选择 1024：尺寸较小时，该模型只能做小的改动。",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "该模型的 int4 可能在图片上留下马赛克：Qwen-Image 2.1 Turbo 编辑得更干净。"
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "该模型的 int4 可能在图片上留下马赛克：Qwen-Image 2.1 Turbo 编辑得更干净。",
+  "FrugalSDCPP {version} is out": "FrugalSDCPP {version} 已发布",
+  "Update": "更新",
+  "What is new": "新内容",
+  "Download page": "下载页面",
+  "Version": "版本",
+  "this is the newest version": "这是最新版本",
+  "Check for a new version": "检查新版本",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "启动时在 GitHub 上检查新版本（不会发送任何关于您或您电脑的信息）",
+  "Unpacking and checking…": "正在解压并检查…",
+  "Starts again when the work in progress is done…": "当前工作完成后将重新启动…",
+  "Starting again…": "正在重新启动…",
+  "This copy cannot update itself: unpack the new version over it.": "此副本无法自行更新：请将新版本解压覆盖到此处。",
+  "Models, pictures and settings stay as they are.": "模型、图片和设置保持不变。",
+  "The update did not work, this version stays": "更新未成功，继续使用此版本",
+  "Could not ask GitHub": "无法访问 GitHub",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} 已安装"
 }

@@ -35,6 +35,7 @@ import (
 	"frugalsdcpp/internal/quant"
 	"frugalsdcpp/internal/sdclient"
 	"frugalsdcpp/internal/sdcpp"
+	"frugalsdcpp/internal/update"
 	"frugalsdcpp/internal/version"
 	"frugalsdcpp/internal/video"
 )
@@ -66,6 +67,9 @@ type Server struct {
 	HomeDir string
 	video   videoState
 	made    madeState
+
+	Updater *update.Updater
+	Restart func(fail string) // starts the program again; fail is why an update did not work
 
 	jobMu   sync.Mutex
 	lastJob string // the latest picture job, to tell whether one is running
@@ -330,10 +334,22 @@ func (s *Server) Preprocessor(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+// crossOrigin refuses what a page of another site sends (any page open in the browser can reach this PC's own address).
+// Our page passes at whatever address it was opened, and so do programs, which name no page.
+var crossOrigin = http.NewCrossOriginProtection()
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := crossOrigin.Check(r); err != nil {
+		httpError(w, http.StatusForbidden, errors.New("refused: the request comes from a page of another site"))
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	if path == "sdcpp/download" && r.Method == http.MethodPost {
 		s.startDownload(w)
+		return
+	}
+	if path == "update" || strings.HasPrefix(path, "update/") {
+		s.updateAPI(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "update"), "/"))
 		return
 	}
 	if strings.HasPrefix(path, "quant/") {

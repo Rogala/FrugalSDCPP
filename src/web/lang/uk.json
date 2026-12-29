@@ -502,5 +502,21 @@
   "The page has the original file: make int8 or int4 of it on the Quantization tab.": "На сторінці лежить оригінал: зробіть із нього int8 або int4 на вкладці «Квантування».",
   "Also tested: slow on this PC or too large for it": "Теж перевірені: на цьому ПК повільні або завеликі для нього",
   "For big changes choose 1024: at a smaller size this model makes only small ones.": "Для великих змін виберіть 1024: на меншому розмірі ця модель робить лише дрібні.",
-  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 цієї моделі може лишати мозаїку на картинці: Qwen-Image 2.1 Turbo редагує чистіше."
+  "int4 of this model can leave a mosaic on the picture: Qwen-Image 2.1 Turbo edits cleaner.": "int4 цієї моделі може лишати мозаїку на картинці: Qwen-Image 2.1 Turbo редагує чистіше.",
+  "FrugalSDCPP {version} is out": "Вийшла FrugalSDCPP {version}",
+  "Update": "Оновити",
+  "What is new": "Що нового",
+  "Download page": "Сторінка завантаження",
+  "Version": "Версія",
+  "this is the newest version": "це найновіша версія",
+  "Check for a new version": "Перевірити, чи є нова версія",
+  "Look for a new version on GitHub at the start (nothing about you or your PC is sent)": "Під час запуску шукати нову версію на GitHub (про вас і ваш ПК нічого не надсилається)",
+  "Unpacking and checking…": "Розпаковую й перевіряю…",
+  "Starts again when the work in progress is done…": "Перезапуститься, коли закінчиться поточна робота…",
+  "Starting again…": "Перезапускаюся…",
+  "This copy cannot update itself: unpack the new version over it.": "Ця копія не може оновити себе сама: розпакуйте нову версію поверх неї.",
+  "Models, pictures and settings stay as they are.": "Моделі, картинки й налаштування лишаються як є.",
+  "The update did not work, this version stays": "Оновлення не вдалося, лишається ця версія",
+  "Could not ask GitHub": "Не вдалося запитати GitHub",
+  "FrugalSDCPP {version} is installed": "FrugalSDCPP {version} встановлено"
 }

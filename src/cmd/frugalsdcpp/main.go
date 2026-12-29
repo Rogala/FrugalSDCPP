@@ -14,6 +14,7 @@ import (
 	"regexp"
 
 	"frugalsdcpp/internal/convert"
+	"frugalsdcpp/internal/version"
 )
 
 func usage() {
@@ -33,6 +34,9 @@ func usage() {
       Quantization converts and compares model files. config.json is looked for in the current
       folder, then next to FrugalSDCPP.exe.
 
+  FrugalSDCPP version
+      Prints the version.
+
   FrugalSDCPP
       Without arguments: the same as "FrugalSDCPP ui" (so a double click starts the UI).
 `)
@@ -48,6 +52,8 @@ func main() {
 		runConvert(os.Args[2:])
 	case "compare":
 		runCompare(os.Args[2:])
+	case "version": // asked by an older version before this one takes its place
+		fmt.Println(version.Version)
 	case "ui":
 		runUI(os.Args[2:])
 	default:

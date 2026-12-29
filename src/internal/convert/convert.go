@@ -30,14 +30,18 @@ const (
 // img_in and time_in under other names. T5's shared.weight is its token embedding (the same as embed_tokens);
 // the layer itself is called just "shared".
 // lq_proj reads the small picture in RelayVSR. head and time_projection are Wan's output and time layers.
-const DefaultExclude = `(?i)(embed|final_layer|lm_head|norm|^proj_out|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared(\.|$)|^lq_proj|^head\.|^time_projection)`
+// The engine builds LTX-2.3's output layers (model.diffusion_model.(audio_)proj_out) and its eight adaln_single.linear in float
+// and stops when they are int8.
+const DefaultExclude = `(?i)(embed|final_layer|lm_head|norm|^proj_out|^model\.diffusion_model\.(audio_)?proj_out|adaln_single\.linear|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared(\.|$)|^lq_proj|^head\.|^time_projection)`
 
 // int8Only matches layers that stay in int8 in the mixed and int4 modes because int4 breaks the picture.
 // Anima's per-block adaLN modulation in int4 washes out colors and changes the style (measured 2026-12-12,
 // work/bench/office/out/anima-grid-noadaln.png). The pattern is specific to that naming so the files of the
 // other models (Z-Image adaLN_modulation.N, FLUX.2 *_mod) do not change. FLUX.3's shared stream modulations
 // (early_/single_stream_modulations.*) are the same kind of layer and stay int8 too.
-var int8Only = regexp.MustCompile(`(?i)(adaln_modulation_(self_attn|cross_attn|mlp)\.|_stream_modulations\.)`)
+// Qwen-Image's img_mod / txt_mod in int4 turn faces and cloth into a mosaic; in int8 the picture is as clean as int8
+// (RTX 5060, 2026-12-29, Qwen-Image-Edit 2511: 13.7 GB instead of 10.3).
+var int8Only = regexp.MustCompile(`(?i)(adaln_modulation_(self_attn|cross_attn|mlp)\.|_stream_modulations\.|^transformer_blocks\.\d+\.(img|txt)_mod\.\d+$)`)
 
 // mlpPattern selects feed-forward layers for ModeMixed.
 // FLUX.3 names them mlp_in / mlp_out.

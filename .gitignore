@@ -1,4 +1,7 @@
 /FrugalSDCPP.exe
+/config.json
+/previous/
+/.update/
 /sdcpp/
 /outputs/
 /logs/

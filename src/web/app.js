@@ -343,7 +343,7 @@ function showPanel() {
 }
 // The program's own list (convert.DefaultExclude), shown in the empty field; a Go test keeps the two the same. Only a list
 // typed in by the person is sent: the page used to send this one, which had stayed behind (found 2026-12-25).
-const DEFAULT_EXCLUDE = "(?i)(embed|final_layer|lm_head|norm|^proj_out|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared(\\.|$)|^lq_proj|^head\\.|^time_projection)";
+const DEFAULT_EXCLUDE = "(?i)(embed|final_layer|lm_head|norm|^proj_out|^model\\.diffusion_model\\.(audio_)?proj_out|adaln_single\\.linear|^img_in|^emb_in|^txt_in|^time_in|^ref_time_in|^vector_in|^guidance_in|^x_embedder|^context_embedder|modulation_out|llm_adapter|^shared(\\.|$)|^lq_proj|^head\\.|^time_projection)";
 
 const MODES = [
   { id: "create", label: "Create", tab: "Image/Video" }, // one tab: the model decides which of the two it is (user, 2026-12-27)
@@ -368,7 +368,7 @@ const stylesOn = () => STYLE_MODES.includes(S().mode);
 
 // Saved in localStorage and shared with the separate dock window.
 const PERSIST = [
-  "theme", "bigger", "dock", "lang", "helpLang", "backend", "weights", "vaeTilingBy", "livePreview", "hwKey", "pcTest",
+  "theme", "bigger", "dock", "lang", "helpLang", "backend", "weights", "vaeTilingBy", "livePreview", "hwKey", "pcTest", "updateLater",
   "mode", "sub", "prompt", "model", "speed", "ratio", "portrait", "side", "custom", "count", "seed", "seedMode", "negative",
   "styles", "loras", "fastFile", "steps", "cfg", "sampler", "scheduler", "img2img", "inpaint", "outpaint", "quant", "te", "clip", "vae", "tae", "taeDecode", "cnModel", "extraPick", "kinds", "loaderOpen", "setFor", "upFile", "upScale", "vidFile", "vidScale", "vidSpeed", "vidFPS", "soundAs", "upSpeed", "clipLen", "clipVAE", "clipSound", "clipHires", "shapes",
 ];
@@ -453,7 +453,7 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function defaults() {
   const m = MOCK.models.find((x) => x.generic);
   return {
-    theme: "dark", bigger: 0, dock: "right", lang: browserLang(), helpLang: "", hw: null, hwKey: "", offerLater: false, pcTest: {}, note: null, infoOpen: false, live: null, driver: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
+    theme: "dark", bigger: 0, dock: "right", lang: browserLang(), helpLang: "", hw: null, hwKey: "", offerLater: false, update: {}, updateLater: "", updateLooking: false, pcTest: {}, note: null, infoOpen: false, live: null, driver: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
     threads: 0, weights: "",
     // Without tiling, GPUs with 2 GB or less run out of memory in the VAE (home: OOM at 768x512, Vulkan device lost).
     vaeTiling: !!MOCK.hardware.gpu && MOCK.hardware.vramGB <= 2, vaeTilingBy: {}, vaeTilingFixed: false, livePreview: true,
@@ -540,6 +540,7 @@ document.addEventListener("alpine:init", () => {
   loadStyles();
   watchEngine();
   resumeQuantJob();
+  if (!s.dockOnly) watchUpdate();
 
   Alpine.effect(() => { document.documentElement.dataset.theme = s.theme; });
   // One LoRA row is always open, so it is seen that there is such a thing; it is off until a file is picked (user, 2026-12-25).
@@ -2692,6 +2693,70 @@ async function sdcppDownload() {
   } catch (e) {
     sayError(t("Download failed"), e);
   }
+}
+
+// ---- A newer FrugalSDCPP. The server asks GitHub, downloads, checks and replaces the program's files, then starts again;
+// this page waits for it and loads itself anew, as it comes from the program too.
+const upd = () => S().update || {};
+const updating = () => ["downloading", "unpacking", "waiting", "installing"].includes(upd().state);
+const updateShown = () => !!upd().version && (updating() || S().updateLater !== upd().version);
+function updateText() {
+  const u = upd();
+  switch (u.state) {
+    case "downloading": return `${sdcppSize(u.done || 0)} / ${sdcppSize(u.total || u.size)}`;
+    case "unpacking": return t("Unpacking and checking…");
+    case "waiting": return t("Starts again when the work in progress is done…");
+    case "installing": return t("Starting again…");
+  }
+  if (!u.supported) return t("This copy cannot update itself: unpack the new version over it.");
+  return `${sdcppSize(u.size)} · ${t("Models, pictures and settings stay as they are.")}`;
+}
+let updateSaid = "";
+function showUpdate(u) {
+  // Another version answers now: its page is another one too.
+  if (S().update.current && u.current !== S().update.current) {
+    sessionStorage.setItem("updated", "1");
+    return void location.reload();
+  }
+  S().update = u;
+  if (sessionStorage.getItem("updated")) {
+    sessionStorage.removeItem("updated");
+    setTimeout(() => say("ok", t("FrugalSDCPP {version} is installed").replace("{version}", u.current)), 1500); // when the language is loaded
+  }
+  if (u.state === "failed" && u.error !== updateSaid) sayError(t("The update did not work, this version stays"), new Error(u.error));
+  updateSaid = u.state === "failed" ? u.error : "";
+}
+async function watchUpdate() {
+  for (let n = 0; ; n++) {
+    try { showUpdate(await api("GET", "/api/update")); } catch { /* it starts again, or was closed: watchEngine says so */ }
+    // The first answer of GitHub comes a moment after the start.
+    await sleep(updating() ? 1000 : n < 5 ? 3000 : 60000);
+  }
+}
+async function updateStart() {
+  try {
+    updateSaid = "";
+    showUpdate(await api("POST", "/api/update/start"));
+    while (updating()) {
+      await sleep(1000);
+      try { showUpdate(await api("GET", "/api/update")); } catch { /* it is starting again */ }
+    }
+  } catch (e) {
+    sayError(t("The update did not work, this version stays"), e);
+  }
+}
+async function updateLook() {
+  S().updateLooking = true;
+  try {
+    showUpdate(await api("POST", "/api/update/look"));
+    S().updateLater = "";
+  } catch (e) {
+    sayError(t("Could not ask GitHub"), e);
+  }
+  S().updateLooking = false;
+}
+async function updateCheck(box) {
+  try { showUpdate(await api("POST", "/api/update/check", { on: box.checked })); } catch (e) { box.checked = upd().check; sayError("", e); }
 }
 
 // Which stable-diffusion.cpp runs: shown in the top bar, sent in the problem report, quoted in the release notes.
