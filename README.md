@@ -14,9 +14,13 @@ Everything runs on your PC; your prompts and pictures are never sent anywhere.
 
 <p align="center"><img src="docs/window.jpg" width="880" alt="The FrugalSDCPP window: Z-Image Turbo int4 on a processor"></p>
 
-**Made with it** (Z-Image Turbo, Anima, Ideogram 4.6 and Krea 2 with a watercolour LoRA; our own int8 or int4 files):
+**Made with it** (nine models, each picture has its name below; int8 or int4 files):
 
-![Four pictures: a coffee shop, an anime girl in a yellow raincoat, a lighthouse poster, a watercolour fox](docs/pictures.jpg)
+![Twelve pictures: a coffee shop, an anime girl in a yellow raincoat, a lighthouse poster, a man with a ginger cat, a white cat in a window, a car, a teapot, a girl with a red umbrella, an old fisherman, a train by a lake, a stone lion, a watercolour](docs/pictures.jpg)
+
+**Styles with LoRAs:**
+
+![Six styles: retro anime, watercolour, pixel art, a painted girl, a stone relief, a blueprint of a car](docs/styles.jpg)
 
 **A picture changed by one sentence** (FLUX.2 klein, "The same street … but now it is a bright sunny summer day"):
 
