@@ -30,7 +30,7 @@ Everything runs on your PC; your prompts and pictures are never sent anywhere.
 show the format, the size and the time). This is a part of it, small and silent;
 [the whole one](https://huggingface.co/spaces/FrugalSDCPP/README/resolve/main/video-four-models.mp4) is 17.5 seconds, with the sound that both LTX models made:
 
-![A fisherman in a harbour speaks to the camera, four video models one after another](docs/video.webp)
+![A fisherman in a harbour speaks to the camera, four video models one after another](docs/four-video-models.webp)
 
 **How to use it, with pictures, in 9 languages:** [the wiki](https://github.com/Rogala/FrugalSDCPP/wiki). The same help is in the program.
 
