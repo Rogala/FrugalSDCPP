@@ -1,0 +1,102 @@
+diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
+--- a/src/core/ggml_extend.cpp
++++ b/src/core/ggml_extend.cpp
+@@ -1385,6 +1385,43 @@ ggml_tensor* ggml_ext_prepare_i8_input(GGMLRunnerContext* runner_ctx, ggml_tenso
+ }
+ 
+ #ifndef SD_USE_UPSTREAM_GGML
++// Groups of 16 (layers whose width 256 and 64 do not divide, Boogu's 3360) have no rotation kernel on CUDA and Vulkan: every
++// such layer went to the processor. There the input is rotated by a plain 16x16 mat-mul and goes on as an unrotated one.
++ggml_tensor* ggml_ext_rotate_small_group(GGMLRunnerContext* runner_ctx, ggml_tensor* x, int* group) {
++    if (*group != 16 || x->type != GGML_TYPE_F32 || x->ne[0] % 16 != 0 || !runner_ctx->backend || sd_backend_is_cpu(runner_ctx->backend) ||
++        !runner_ctx->set_backend_tensor_data) {
++        return x;
++    }
++    auto ctx    = runner_ctx->ggml_ctx;
++    auto& cache = runner_ctx->int8_convrot_cache;
++    *group      = 1;
++    // Several layers share an input (to_q, to_k, to_v): the negative group keeps it apart from the quantized ones.
++    const auto key = std::make_pair(x, -16);
++    if (auto cached = cache.find(key); cached != cache.end()) {
++        return cached->second;
++    }
++    static const std::vector<float> rotation = [] {
++        std::vector<float> m(16 * 16, 0.f);
++        for (int i = 0; i < 16; ++i) {
++            m[i * 16 + i] = 1.f;
++            sd_ggml_rotate_convrot(m.data() + i * 16, 16, 16); // the matrix is symmetric
++        }
++        return m;
++    }();
++    const auto matrix_key = std::make_pair(static_cast<ggml_tensor*>(nullptr), -16);
++    auto matrix           = cache.find(matrix_key);
++    if (matrix == cache.end()) {
++        auto* m = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 16, 16);
++        runner_ctx->set_backend_tensor_data(m, rotation.data());
++        matrix = cache.emplace(matrix_key, m).first;
++    }
++    auto* cont = ggml_ext_cont(runner_ctx, x);
++    auto* out  = ggml_mul_mat(ctx, matrix->second, ggml_reshape_2d(ctx, cont, 16, ggml_nelements(cont) / 16));
++    out        = ggml_reshape_4d(ctx, out, x->ne[0], x->ne[1], x->ne[2], x->ne[3]);
++    cache.emplace(key, out);
++    return out;
++}
++
+ ggml_tensor* ggml_ext_linear_w4_convrot(GGMLRunnerContext* runner_ctx,
+                                         ggml_tensor* x,
+                                         ggml_tensor* w,
+@@ -1400,6 +1437,13 @@ ggml_tensor* ggml_ext_linear_w4_convrot(GGMLRunnerContext* runner_ctx,
+         x = ggml_ext_scale(runner_ctx, x, scale);
+     }
+     group = group ? group : 1;
++    // The int4 kernels of CUDA and Vulkan take widths that 64 divides, the unrotated quantization of Vulkan 256. The input is
++    // filled up with zeros, so it does not matter what the added weights are: they are taken from the layer itself.
++    const int64_t extra = x->ne[0] % 64 ? GGML_PAD(x->ne[0], 256) - x->ne[0] : 0;
++    if (extra && extra / 2 <= w->ne[0] && group == 1 && !codebook && x->type == GGML_TYPE_F32 && runner_ctx->backend && !sd_backend_is_cpu(runner_ctx->backend)) {
++        x = ggml_pad(ctx, x, static_cast<int>(extra), 0, 0, 0);
++        w = ggml_concat(ctx, w, ggml_view_2d(ctx, w, extra / 2, w->ne[1], w->nb[1], 0), 0);
++    }
+     if (x->type == GGML_TYPE_F32) {
+         x = ggml_ext_quantize_i8_convrot(runner_ctx, x, group);
+     }
+diff --git a/src/core/ggml_extend.h b/src/core/ggml_extend.h
+--- a/src/core/ggml_extend.h
++++ b/src/core/ggml_extend.h
+@@ -373,6 +373,8 @@ bool ggml_ext_force_prec_f32(GGMLRunnerContext* runner_ctx,
+                              uint32_t flags);
+ 
+ #ifndef SD_USE_UPSTREAM_GGML
++ggml_tensor* ggml_ext_rotate_small_group(GGMLRunnerContext* runner_ctx, ggml_tensor* x, int* group);
++
+ ggml_tensor* ggml_ext_linear_w4_convrot(GGMLRunnerContext* runner_ctx,
+                                         ggml_tensor* x,
+                                         ggml_tensor* w,
+diff --git a/src/model/common/ggml_block.hpp b/src/model/common/ggml_block.hpp
+--- a/src/model/common/ggml_block.hpp
++++ b/src/model/common/ggml_block.hpp
+@@ -191,11 +191,15 @@ public:
+                 b = ctx->weight_adapter->patch_weight(ctx, b, prefix + "bias");
+             }
+ 
++            int group = int8_convrot ? int8_convrot_group_size : 0;
+ #ifndef SD_USE_UPSTREAM_GGML
++            if (w4_convrot_kind == 1) {
++                x = ggml_ext_rotate_small_group(ctx, x, &group);
++            }
+             if (w4_convrot_kind) {
+                 out = ggml_ext_linear_w4_convrot(ctx, x, w,
+                                                  w4_convrot_kind == 2 ? params["weight_s_channel"] : weight_scale,
+-                                                 b, int8_convrot ? int8_convrot_group_size : 0, scale,
++                                                 b, group, scale,
+                                                  w4_convrot_kind == 2 ? params["weight_codebook"] : nullptr,
+                                                  w4_convrot_kind == 2 ? params["weight_s_rel"] : nullptr);
+             } else
+@@ -205,7 +209,7 @@ public:
+                                                     w,
+                                                     weight_scale,
+                                                     b,
+-                                                    int8_convrot ? int8_convrot_group_size : 0,
++                                                    group,
+                                                     scale);
+             if (ctx->weight_adapter) {
+                 WeightAdapter::ForwardParams forward_params;

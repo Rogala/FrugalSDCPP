@@ -48,15 +48,14 @@ Official pages:
 
 ### Editing models
 
-| Folder | FLUX 3 klein | Mage-Flow Edit Turbo | FLUX.1 Kontext dev |
-|---|---|---|---|
-| `diffusion_models/` | `flux3-image-klein-bf16.safetensors` → convert to int8 / mixed / int4 | `mage_flow_edit_turbo_bf16.safetensors` → convert | `flux1-kontext-dev.safetensors` (bf16) → convert |
-| `text_encoders/` | `qwen3vl_4b_bf16.safetensors` (or convert it to int8) | the same Qwen3-VL 4B | `t5xxl_fp16.safetensors` (or convert it to int8) and `clip_l.safetensors` |
-| `vae/` | `full_encoder_small_decoder.safetensors` or `flux2-vae.safetensors`, `taef2.safetensors` for the preview | `mage_flow_vae_bf16.safetensors` | `ae.safetensors`, `taef1.safetensors` for the preview |
-| `loras/` | — | — | `flux1-turbo-alpha.safetensors` for the Fast and Normal speeds (4–8 steps) |
+| Folder | FLUX 3 klein | FLUX.1 Kontext dev |
+|---|---|---|
+| `diffusion_models/` | `flux3-image-klein-bf16.safetensors` → convert to int8 / mixed / int4 | `flux1-kontext-dev.safetensors` (bf16) → convert |
+| `text_encoders/` | `qwen3vl_4b_bf16.safetensors` (or convert it to int8) | `t5xxl_fp16.safetensors` (or convert it to int8) and `clip_l.safetensors` |
+| `vae/` | `full_encoder_small_decoder.safetensors` or `flux2-vae.safetensors`, `taef2.safetensors` for the preview | `ae.safetensors`, `taef1.safetensors` for the preview |
+| `loras/` | — | `flux1-turbo-alpha.safetensors` for the Fast and Normal speeds (4–8 steps) |
 
 - FLUX 3 klein: https://huggingface.co/black-forest-labs/flux-3-image-klein (the files: https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy)
-- Mage-Flow (MIT): https://github.com/microsoft/Mage, the files: https://huggingface.co/Comfy-Org/Mage-Flow
 - FLUX.1 Kontext dev (**non-commercial**, FLUX.1 [dev] licence): https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev
 - T5-XXL and CLIP-L: https://huggingface.co/comfyanonymous/flux_text_encoders
 - Turbo LoRA (Alimama): https://huggingface.co/alimama-creative/FLUX.1-Turbo-Alpha
@@ -78,6 +77,23 @@ Official pages:
 - Gemma 3 12B: https://huggingface.co/Comfy-Org/ltx-2/tree/main/split_files/text_encoders; the text projection: https://huggingface.co/Kijai/LTX2.3_comfy/tree/main/text_encoders
 - FLUX.2 VAE: https://huggingface.co/Comfy-Org/Flux-2-Dev, Qwen-Image VAE: https://huggingface.co/Comfy-Org/Qwen-Image/tree/main/split_files/vae,
   Qwen-Image 2.1 VAE: https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/vae
+
+### Videos
+
+Ready int8 and int4 files of LTX and Wan 2.2 5B are on [our Hugging Face page](https://huggingface.co/FrugalSDCPP).
+
+| Folder | LTX 2.5 Distilled | Wan 2.2 14B (from text or from a picture) | Wan 2.2 5B |
+|---|---|---|---|
+| `diffusion_models/` | the distilled model → int8 or int4 | two files, `…_high_noise_…` and `…_low_noise_…` (fp16) → int8 | `wan2.2_ti2v_5B_fp16.safetensors` → int8 or int4 |
+| `text_encoders/` | Gemma 4 12B for LTX 2.5 | `umt5_xxl_fp8_e4m3fn_scaled.safetensors` | the same UMT5-XXL |
+| `vae/` | the video VAE and the audio VAE; those of LTX-2.3 fit too | the Wan **2.1** VAE | the Wan **2.2** VAE |
+| `loras/` | — | a pair of speed LoRAs, high noise and low noise, of the same kind (`t2v` or `i2v`) | the Turbo LoRA (4 steps) |
+| `latent_upscale_models/` | the ×2 upscaler; that of LTX-2.3 fits too | — | — |
+
+- LTX 2.5 (LTX-2.x Community License): https://huggingface.co/Lightricks/LTX-2.5
+- Wan 2.2 (Apache-2.0), the models, the speed LoRAs and the VAE files: https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged
+- UMT5-XXL: https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged
+- Turbo LoRA of Wan 2.2 5B: https://huggingface.co/Kijai/WanVideo_comfy (`LoRAs/Wan22-Turbo`)
 
 Files named `_fsdcpp_int8`, `_mixed` and `_int4` are our smaller formats, made from the official weights on the
 **Quantization** tab (it works before the engine has its files). `FrugalSDCPP convert -mode int8 <in> <out>` in a

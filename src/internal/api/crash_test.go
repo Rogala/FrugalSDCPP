@@ -85,3 +85,54 @@ func TestJobAfterCrash(t *testing.T) {
 		t.Errorf("an unknown job: %d %s", w.Code, w.Body)
 	}
 }
+
+// A job stopped at once is a cancelled job, not a crash, and the engine is there again; the next job with the same name
+// (a new sd-server counts from the start) is asked about as usual.
+func TestStopAtOnce(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Start(engine.Config{Server: exe, LogFile: filepath.Join(t.TempDir(), "sd-server.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		e.Stop()
+		time.Sleep(300 * time.Millisecond)
+	}()
+	s := &Server{Engine: e, Client: sdclient.New(e.BaseURL())}
+	ready := func() {
+		for i := 0; e.State().Status != "ready"; i++ {
+			if i > 200 {
+				t.Fatalf("not ready: %+v", e.State())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	ready()
+	s.lastJob = "job1"
+	w := httptest.NewRecorder()
+	if s.cancel(w, "old", true); w.Code != http.StatusNotFound {
+		t.Errorf("another job: %d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	if s.cancel(w, "job1", true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"restarted":true`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.job(w, "job1")
+	var v JobView
+	if json.Unmarshal(w.Body.Bytes(), &v); v.Status != "cancelled" || !v.Restarted {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	ready()
+	if n, _ := e.Crashes(); n != 0 {
+		t.Errorf("%d crashes", n)
+	}
+	s.halted = ""
+	w = httptest.NewRecorder()
+	if s.job(w, "job1"); w.Code != http.StatusBadGateway {
+		t.Errorf("the next job: %d %s", w.Code, w.Body)
+	}
+}

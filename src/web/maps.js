@@ -66,9 +66,10 @@ function softEdges(px, w, h) {
 
 // Line art. A drawing (mostly light paper) keeps its own dark lines; a photo gives its longer outlines, thin and without texture:
 // a busy map of a night street was not followed at all (home, 2026-12-25).
-function lineArt(px, w, h) {
+// "long": only the long outlines (littered below).
+function lineArt(px, w, h, long) {
   const n = w * h, g = luma(px, n), unit = Math.max(w, h) / 512;
-  if (percentile(g, 0.5) < 200) return blurredBytes(strokes(px, w, h, 1.5, 0.88, 26, 0.7), w, h, 0.6 * unit);
+  if (percentile(g, 0.5) < 200) return blurredBytes(long ? strokes(px, w, h, 2.2, 0.88, 90, 0.7, 60) : strokes(px, w, h, 1.5, 0.88, 26, 0.7), w, h, 0.6 * unit);
   const near = blurred(g, w, h, 0.7 * unit), far = blurred(g, w, h, 4 * unit), out = new Uint8ClampedArray(n);
   for (let i = 0; i < n; i++) out[i] = Math.max(0, far[i] - near[i] - 4) * 5;
   return out;
@@ -77,17 +78,29 @@ const blurredBytes = (a, w, h, sigma) => Uint8ClampedArray.from(blurred(a, w, h,
 
 // Scribble: few, thick, plain strokes: the strong soft edges cut at a level, small specks dropped, then widened.
 const scribbleMap = (px, w, h) => strokes(px, w, h, 2.2, 0.9, 24, 1.5);
-// The outlines after a blur, stronger than the share "level" of the picture, at least "long" pixels, drawn "wide" to each side.
-function strokes(px, w, h, blur, level, long, wide) {
+// The outlines after a blur, stronger than the share "level" of the picture, at least "long" pixels and "span" from end to end, drawn "wide" to each side.
+function strokes(px, w, h, blur, level, long, wide, span = 0) {
+  const n = w * h, unit = Math.max(w, h) / 512, out = new Uint8ClampedArray(n), r = Math.max(1, Math.round(wide * unit));
+  for (const list of outlines(px, w, h, blur, level, long)) {
+    if (span && spanOf(list, w) < span * unit) continue;
+    for (const i of list) {
+      const x0 = i % w, y0 = (i - x0) / w;
+      for (let y = Math.max(0, y0 - r); y <= Math.min(h - 1, y0 + r); y++)
+        for (let x = Math.max(0, x0 - r); x <= Math.min(w - 1, x0 + r); x++) if ((x - x0) ** 2 + (y - y0) ** 2 <= r * r + 0.5) out[y * w + x] = 255;
+    }
+  }
+  return out;
+}
+// Each outline is the list of its pixels.
+function outlines(px, w, h, blur, level, long) {
   const n = w * h, unit = Math.max(w, h) / 512, { mag } = gradient(blurred(luma(px, n), w, h, blur * unit), w, h);
-  const cut = Math.max(24, percentile(mag, level)), on = new Uint8Array(n);
+  const cut = Math.max(24, percentile(mag, level)), on = new Uint8Array(n), seen = new Uint8Array(n), all = [];
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
       on[i] = mag[i] > cut && ((mag[i] >= mag[i - 1] && mag[i] >= mag[i + 1]) || (mag[i] >= mag[i - w] && mag[i] >= mag[i + w])) ? 1 : 0;
     }
   }
-  const min = long * unit, seen = new Uint8Array(n), out = new Uint8ClampedArray(n), r = Math.max(1, Math.round(wide * unit));
   for (let s = 0; s < n; s++) {
     if (!on[s] || seen[s]) continue;
     const list = [s];
@@ -98,14 +111,34 @@ function strokes(px, w, h, blur, level, long, wide) {
         if (on[j] && !seen[j]) { seen[j] = 1; list.push(j); }
       }
     }
-    if (list.length < min) continue;
-    for (const i of list) {
-      const x0 = i % w, y0 = (i - x0) / w;
-      for (let y = Math.max(0, y0 - r); y <= Math.min(h - 1, y0 + r); y++)
-        for (let x = Math.max(0, x0 - r); x <= Math.min(w - 1, x0 + r); x++) if ((x - x0) ** 2 + (y - y0) ** 2 <= r * r + 0.5) out[y * w + x] = 255;
-    }
+    if (list.length >= long * unit) all.push(list);
   }
-  return out;
+  return all;
+}
+// A photo whose outlines are mostly scraps: Ideogram 4.6 painted the reflections of a wet night street on the road as white strokes, so
+// a model with "long_lines" in its rules gets only the long outlines of such a photo. Not of every photo: a face loses its features.
+// On 28 pictures (home, 2026-12-30) wet and night streets had 85-119 scraps and 0.47-0.59 of the length in them, faces at most
+// 81 and 0.44, animals 78 and 0.46. Counted at 512, for the area of 512x512.
+function littered(img, w, h) {
+  const k = 512 / Math.max(w, h), a = Math.max(3, Math.round(w * k)), b = Math.max(3, Math.round(h * k)), c = document.createElement("canvas");
+  c.width = a;
+  c.height = b;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, a, b);
+  let scraps = 0, inScraps = 0, all = 0;
+  for (const list of outlines(g.getImageData(0, 0, a, b).data, a, b, 1.5, 0.88, 26)) {
+    all += list.length;
+    if (list.length < 60 || spanOf(list, a) < 40) { scraps++; inScraps += list.length; }
+  }
+  return scraps > 80 * (a * b) / (512 * 512) && inScraps > 0.45 * all;
+}
+function spanOf(list, w) {
+  let x0 = w, x1 = 0, y0 = Infinity, y1 = 0;
+  for (const i of list) {
+    const x = i % w, y = (i - x) / w;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  return Math.hypot(x1 - x0, y1 - y0);
 }
 
 // Straight lines (for the MLSD type): neighbouring pixels whose gradients point the same way are grown into regions; a long
@@ -159,13 +192,13 @@ function straightLines(px, w, h) {
 const MAPS = { hed: softEdges, lineart: lineArt, scribble: scribbleMap, mlsd: straightLines };
 
 // The map of img as a canvas of w x h.
-function makeMap(type, img, w, h) {
+function makeMap(type, img, w, h, long = false) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
   const g = c.getContext("2d", { willReadFrequently: true });
   g.drawImage(img, 0, 0, w, h);
-  const px = g.getImageData(0, 0, w, h), v = MAPS[type](px.data, w, h);
+  const px = g.getImageData(0, 0, w, h), v = MAPS[type](px.data, w, h, type === "lineart" && long && littered(img, w, h));
   for (let i = 0; i < v.length; i++) {
     px.data[i * 4] = px.data[i * 4 + 1] = px.data[i * 4 + 2] = v[i];
     px.data[i * 4 + 3] = 255;

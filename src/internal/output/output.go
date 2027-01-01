@@ -1,4 +1,4 @@
-// Package output saves finished pictures: outputs/<date>/<number>-<mode>-<seed>.png, with the generation
+// Package output saves finished pictures: outputs/<date>/<number>-<model>-<size>-seed<seed>.png, with the generation
 // parameters inside the PNG as a "parameters" text chunk (the key A1111, Fooocus and ComfyUI readers look for).
 package output
 
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,7 +30,7 @@ type Saver struct {
 var numbered = regexp.MustCompile(`^(\d{5})-`)
 
 // Save writes png (a PNG file) with params embedded and returns the path it wrote.
-// mode and seed only make the file name readable.
+// params, mode and seed also make the file name readable, see name.
 func (s *Saver) Save(png []byte, params, mode string, seed int64, now time.Time) (string, error) {
 	if !bytes.HasPrefix(png, pngSig) {
 		return "", errors.New("not a PNG picture")
@@ -40,7 +41,7 @@ func (s *Saver) Save(png []byte, params, mode string, seed int64, now time.Time)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path, err := s.next(mode, seed, ".png", now)
+	path, err := s.next(name(params, mode, seed), ".png", now)
 	if err != nil {
 		return "", err
 	}
@@ -57,8 +58,8 @@ func (s *Saver) Save(png []byte, params, mode string, seed int64, now time.Time)
 	return path, f.Close()
 }
 
-// SaveVideo copies a finished MP4 into the folder and returns the path it wrote.
-func (s *Saver) SaveVideo(file, mode string, seed int64, now time.Time) (string, error) {
+// SaveVideo copies a finished MP4 into the folder and returns the path it wrote. params only name the file: they are in it already.
+func (s *Saver) SaveVideo(file, params, mode string, seed int64, now time.Time) (string, error) {
 	in, err := os.Open(file)
 	if err != nil {
 		return "", err
@@ -66,7 +67,7 @@ func (s *Saver) SaveVideo(file, mode string, seed int64, now time.Time) (string,
 	defer in.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path, err := s.next(mode, seed, ".mp4", now)
+	path, err := s.next(name(params, mode, seed), ".mp4", now)
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +84,7 @@ func (s *Saver) SaveVideo(file, mode string, seed int64, now time.Time) (string,
 }
 
 // next makes the folder of the day and gives the name of the next file in it.
-func (s *Saver) next(mode string, seed int64, ext string, now time.Time) (string, error) {
+func (s *Saver) next(name, ext string, now time.Time) (string, error) {
 	dir := filepath.Join(s.Dir, now.Format("2006-01-02"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -97,7 +98,52 @@ func (s *Saver) next(mode string, seed int64, ext string, now time.Time) (string
 			}
 		}
 	}
-	return filepath.Join(dir, fmt.Sprintf("%05d-%s-%d%s", next, safe(mode), seed, ext)), nil
+	return filepath.Join(dir, fmt.Sprintf("%05d-%s%s", next, name, ext)), nil
+}
+
+var (
+	fieldsLine = regexp.MustCompile(`(?:^|\n)((?:Steps|Size): [^\n]*)\s*$`) // the last line of the parameters; the prompt is above it
+	field      = regexp.MustCompile(`(?:^|, )(Model|Upscaler|Size|Frames|FPS): (.*?)(?:, [A-Z][A-Za-z ]*: |$)`)
+	notInName  = regexp.MustCompile(`[^A-Za-z0-9._]+`)
+	noise      = regexp.MustCompile(`(?i)_fsdcpp|[_-](high|low)[_-]?noise`) // our tag, and the half of a model in two files
+)
+
+// name says what made the file (user, 2027-01-01: "00007-video-4.mp4" told nothing): the model, the size, the length of a
+// video, the mode where it is not plain, the seed: ltx-2.5-22b-distilled_int8-1280x704-5s-seed4. Without a model, mode and seed.
+func name(params, mode string, seed int64) string {
+	get := map[string]string{}
+	if m := fieldsLine.FindStringSubmatch(params); m != nil {
+		for rest := m[1]; ; {
+			at := field.FindStringSubmatchIndex(rest)
+			if at == nil {
+				break
+			}
+			get[rest[at[2]:at[3]]] = rest[at[4]:at[5]]
+			rest = rest[at[5]:]
+		}
+	}
+	model, mode := get["Model"], safe(mode)
+	if model == "" {
+		model = get["Upscaler"]
+	}
+	if model = strings.Trim(notInName.ReplaceAllString(noise.ReplaceAllString(model, ""), "-"), "-._"); len(model) > 60 {
+		model = strings.Trim(model[:60], "-._")
+	}
+	if model == "" {
+		return fmt.Sprintf("%s-%d", mode, seed)
+	}
+	parts := []string{model}
+	if size := get["Size"]; size != "" {
+		parts = append(parts, notInName.ReplaceAllString(size, ""))
+	}
+	frames, _ := strconv.ParseFloat(get["Frames"], 64)
+	if fps, _ := strconv.ParseFloat(get["FPS"], 64); frames > 1 && fps > 0 {
+		parts = append(parts, strconv.FormatFloat(math.Round(frames/fps*10)/10, 'f', -1, 64)+"s")
+	}
+	if mode != "create" && mode != "video" {
+		parts = append(parts, mode)
+	}
+	return strings.Join(append(parts, fmt.Sprintf("seed%d", seed)), "-")
 }
 
 var unsafeChars = regexp.MustCompile(`[^a-z0-9]+`)

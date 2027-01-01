@@ -120,7 +120,7 @@ func TestGenerateVideo(t *testing.T) {
 // A small decoder is split in space only: in time its colours jump at every part.
 func TestVideoTiling(t *testing.T) {
 	for _, x := range []struct{ on, tae, temporal bool }{{true, false, true}, {true, true, false}, {false, false, false}, {false, true, false}} {
-		if v := videoTiling(x.on, engine.Files{TAEDecode: x.tae}); v.Enabled != x.on || v.Temporal != x.temporal {
+		if v := videoTiling(x.on, engine.Files{TAEDecode: x.tae}, nil); v.Enabled != x.on || v.Temporal != x.temporal {
 			t.Errorf("%+v: %+v", x, v)
 		}
 	}

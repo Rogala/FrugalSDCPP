@@ -50,7 +50,7 @@ const ruleModes = (rule) => {
     create: m.create !== false, img2img: Math.min(4, m.img2img ?? 1), edit: Math.min(4, m.edit || 0),
     inpaint: m.inpaint !== false, outpaint: m.outpaint !== false,
     video: m.video || null, // the model makes videos: { pictures, fps, step }
-    cnFile: !!cn.file, cnEdit: cn.edit || [], cnBuiltIn: cn.built_in || [],
+    cnFile: !!cn.file, cnEdit: cn.edit || [], cnBuiltIn: cn.built_in || [], cnLong: !!cn.long_lines,
   };
 };
 // Files only a few models need (rules: extras, models[].needs): a tokenizer.json is known by its print, connectors and the

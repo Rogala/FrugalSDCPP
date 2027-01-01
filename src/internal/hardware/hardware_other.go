@@ -30,9 +30,19 @@ func cpuName() string {
 	return ""
 }
 
-// ramBytes and freeRAM read /proc/meminfo (Linux); elsewhere they are 0.
-func ramBytes() uint64 { return meminfo("MemTotal:") }
-func freeRAM() uint64  { return meminfo("MemAvailable:") }
+// ramBytes and freeRAM read /proc/meminfo (Linux); elsewhere they are 0. In a container /proc/meminfo shows the whole PC,
+// so the container's own limit counts too: Docker ends a program that goes over it.
+func ramBytes() uint64 {
+	total, _ := inContainer(cgroupDir, meminfo("MemTotal:"), 0)
+	return total
+}
+
+func freeRAM() uint64 {
+	_, free := inContainer(cgroupDir, meminfo("MemTotal:"), meminfo("MemAvailable:"))
+	return free
+}
+
+const cgroupDir = "/sys/fs/cgroup" // in a container this is the container's own group
 
 func freeDisk(dir string) uint64 {
 	var st syscall.Statfs_t

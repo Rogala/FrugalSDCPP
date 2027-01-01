@@ -193,8 +193,17 @@ func (s *Server) videoAPI(w http.ResponseWriter, r *http.Request, path string) {
 		if clip.stop != nil {
 			clip.stop()
 		}
+		running := clip.Job != nil && clip.Job.Status == "running"
 		s.video.mu.Unlock()
-		writeJSON(w, map[string]string{"state": "canceling"})
+		restarted := false
+		if running && r.URL.Query().Get("now") != "" {
+			var err error
+			if restarted, err = s.halt(); err != nil {
+				httpError(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"state": "canceling", "restarted": restarted})
 	default:
 		httpError(w, http.StatusNotFound, errors.New("not found"))
 	}
@@ -531,7 +540,7 @@ func (r *videoRun) run(ctx context.Context) {
 		final := filepath.Join(r.clip.dir, "final.mp4")
 		ferr := video.Finish(context.Background(), r.tools, r.pictures(), r.clip.src, r.clip.Info, r.tm, r.q.From, done, !r.q.Mute, "\n"+params, final)
 		if ferr == nil {
-			path, ferr = r.s.Saver.SaveVideo(final, "upscale", r.q.Seed, time.Now())
+			path, ferr = r.s.Saver.SaveVideo(final, params, "upscale", r.q.Seed, time.Now())
 			_ = os.Remove(final)
 		}
 		if ferr == nil && !r.plain() { // without a model there is nothing to compare
@@ -728,7 +737,7 @@ func (r *videoRun) window(ctx context.Context, frames [][]byte, w, h int) ([][]b
 		return nil, err
 	}
 	r.s.jobMu.Lock()
-	r.s.lastJob, r.s.crashes, r.s.refs = id, crashes, false
+	r.s.lastJob, r.s.halted, r.s.crashes, r.s.refs = id, "", crashes, false
 	r.s.jobMu.Unlock()
 	silent, stopping := 0, false
 	for {
@@ -738,6 +747,9 @@ func (r *videoRun) window(ctx context.Context, frames [][]byte, w, h int) ([][]b
 		}
 		time.Sleep(400 * time.Millisecond)
 		j, err := r.client.Job(id)
+		if r.s.wasHalted(id) {
+			return nil, context.Canceled
+		}
 		if err != nil {
 			if n, oom := r.engine.Crashes(); n > crashes {
 				if oom {

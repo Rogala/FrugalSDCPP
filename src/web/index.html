@@ -86,7 +86,7 @@
       <template x-if="sdcppOffer()">
         <div>
           <b x-text="t(sdcppOffer().update ? 'An update of the engine for your NVIDIA card' : 'A faster engine for your NVIDIA card')"></b>
-          <div x-text="t(sdcppOffer().update ? 'The engine you have was made before the latest fixes: with it some ControlNets do not work. You can go on working while the new one downloads; it takes over when the pictures you ordered are done.' : 'FrugalSDCPP already works, through Vulkan. With CUDA a picture took 109 s instead of 153 s on a GT 1030. You can go on working while it downloads.')"></div>
+          <div x-text="t(sdcppOffer().update ? 'The engine you have was made before the latest fixes: with it the newest models and some ControlNets do not work. You can go on working while the new one downloads; it takes over when the pictures you ordered are done.' : 'FrugalSDCPP already works, through Vulkan. With CUDA a picture took 109 s instead of 153 s on a GT 1030. You can go on working while it downloads.')"></div>
           <span x-text="sdcppSize(sdcppOffer().size)"></span> <span x-text="t('from')"></span>
           <a :href="sdcppOffer().page" target="_blank" rel="noopener" x-text="sdcppOffer().page"></a>.
           <span x-text="t('Every file is checked against its SHA-256 before it is used.')"></span>
@@ -164,8 +164,8 @@
       <div class="run-buttons">
         <button class="primary" x-show="!$store.ui.running" @click="generate()" x-text="t('Start')" :disabled="$store.ui.mode === 'quant' && !quantReady()"></button>
         <div class="run-active" x-show="$store.ui.running" x-cloak>
-          <button @click="skipRun()" x-show="!['quant', 'upscale'].includes($store.ui.mode)" :title="t('Finish this image now and go to the next one')" x-text="t('Skip')"></button>
-          <button class="danger" @click="stopRun()" :title="t('Cancel the whole job')" x-text="t('Stop')"></button>
+          <button @click="skipRun()" x-show="!$store.ui.stopNow && !['quant', 'upscale'].includes($store.ui.mode)" :title="t('Finish this image now and go to the next one')" x-text="t('Skip')"></button>
+          <button class="danger" @click="stopRun()" :title="$store.ui.stopNow ? t('Do not wait for the end of the step: the engine starts again') : t('Cancel the whole job')" x-text="$store.ui.stopNow ? t('Stop now') : t('Stop')"></button>
         </div>
       </div>
     </div>
@@ -211,6 +211,22 @@
               <input type="number" min="1" :max="HW().threads" :value="$store.ui.threads || ''" :placeholder="t('Auto (recommended)') + ': ' + HW().threads"
                 @change="setThreads($event.target)" :disabled="!$store.ui.engine.server || $store.ui.running"></label>
           </div>
+          <div class="two" x-show="onGPU()">
+            <template x-for="[part, name] in PLACES" :key="part">
+              <label class="field" :title="t('The processor helps when a part does not fit the graphics card or its driver fails; it is slower as a rule')"><span x-text="t(name)"></span>
+                <select @change="setPlace(part, $event.target.value)" :disabled="!$store.ui.engine.server || $store.ui.running">
+                  <template x-for="[on, label] in [['auto', 'Auto (recommended)'], ['gpu', 'Graphics card'], ['cpu', 'CPU']]" :key="on">
+                    <option :value="on" :selected="$store.ui[part] === on" x-text="t(label)"></option>
+                  </template>
+                </select></label>
+            </template>
+          </div>
+          <label class="field" x-show="$store.ui.attentions.length" :title="t('Another way to compute the same steps, often faster. The picture can differ a little')"><span x-text="t('Attention')"></span>
+            <select @change="setPlace('attention', $event.target.value)" :disabled="!$store.ui.engine.server || $store.ui.running">
+              <template x-for="[on, label] in attentionList()" :key="on">
+                <option :value="on" :selected="$store.ui.attention === on" x-text="label"></option>
+              </template>
+            </select></label>
           <label class="check"><input type="checkbox" :checked="$store.ui.vaeTiling" :disabled="$store.ui.vaeTilingFixed" @change="setTiling($event.target.checked)"> <span x-text="t('VAE tiling (less memory, needed on 2 GB GPUs)') + ($store.ui.vaeTilingFixed ? ' · ' + t('always on for this card: without it Vulkan fails') : '')"></span></label>
           <label class="check"><input type="checkbox" x-model="$store.ui.livePreview"> <span x-text="t('Live preview while generating')"></span></label>
           <label x-show="$store.ui.livePreview && ditPart().have"><span x-text="t('Preview decoder')"></span>
@@ -309,10 +325,17 @@
       <div class="bundle-rows model-box" x-show="$store.ui.loaderOpen">
           <!-- Each list is the folder itself: any file in it, with its sub-folders (openPicker). -->
           <div class="bundle-row">
-            <span class="role" x-text="t('Diffusion model')"></span>
+            <span class="role" x-text="t(halves() ? 'Beginning' : 'Diffusion model')"></span>
             <button class="grow file-pick" @click="openPicker($el, 'dit')" x-text="pickText('dit')" :title="pickTitle(PICK.dit.cur())"></button>
             <span class="dim size" x-text="curFile('dit') ? gbText(PICK.dit.cur()) : ''"></span>
             <b :class="partOK(PICK.dit.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.dit.cur()) ? '✓' : fileMark(PICK.dit.cur()).trim())"></b>
+          </div>
+          <!-- A model in two files (Wan 2.2 14B): the one above begins the video, this one finishes it; it comes by itself -->
+          <div class="bundle-row" x-show="halves()">
+            <span class="role" x-text="t('Finish')"></span>
+            <button class="grow file-pick" @click="openPicker($el, 'finish')" x-text="pickText('finish')" :title="pickTitle(PICK.finish.cur())"></button>
+            <span class="dim size" x-text="curFile('finish') ? gbText(PICK.finish.cur()) : ''"></span>
+            <b :class="partOK(PICK.finish.cur()) ? 'ok' : 'bad'" x-text="($store.ui.scanTick, partOK(PICK.finish.cur()) ? '✓' : fileMark(PICK.finish.cur()).trim())"></b>
           </div>
           <!-- Turbo and full models have the same layers: a renamed file does not say which one it is. -->
           <div class="bundle-row" x-show="unsureKinds().length">
@@ -346,7 +369,7 @@
               <span class="role" x-text="x.role"></span>
               <button class="grow file-pick" @click="openPicker($el, x.rule.slot)" x-text="pickText(x.rule.slot)" :title="x.part.file || x.rule.name"></button>
               <span class="dim size" x-text="x.part.have ? gbText(x.part) : ''"></span>
-              <b :class="x.part.have ? 'ok' : 'bad'" x-text="x.part.have ? '✓' : '✗'"></b>
+              <b :class="x.part.have && !x.part.broken ? 'ok' : 'bad'" x-text="x.part.have && !x.part.broken ? '✓' : '✗'"></b>
             </div>
           </template>
           <div class="bundle-row" x-show="hiresRule()">
@@ -355,9 +378,35 @@
             <span class="dim size" x-text="curFile('hires') ? gbText(PICK.hires.cur()) : ''"></span>
             <b class="ok" x-text="curFile('hires') ? '✓' : ''"></b>
           </div>
-          <div class="model-halves">
-            <div class="loras">
-              <span class="cap-text">LoRA</span>
+          <template x-if="halves()">
+            <div class="model-halves two">
+              <template x-for="h in [0, 1]" :key="h">
+                <div :class="{ sampling: h }">
+                  <span class="cap-text"><b x-text="t(HALF_NAME[h])"></b> <small class="dim" x-text="HALF_NOTE[h]"></small></span>
+                  <template x-for="(p, i) in $store.ui.pairs" :key="p.id">
+                    <div class="lora-card" :class="{ off: p.files[h] && !p.on }">
+                      <div class="bundle-row">
+                        <input type="checkbox" x-show="!h" x-model="p.on" :disabled="!p.files.some(Boolean)" :aria-label="`LoRA ${i + 1}`">
+                        <button class="grow file-pick" :disabled="!pickItems('loras').length" @click="openPicker($el, 'pair', i * 2 + h)" x-text="p.files[h] ? pickText('pair', i * 2 + h) : `LoRA: ${pickText('pair', i * 2 + h)}`" :title="p.files[h] || t('The LoRA of the other half is put in by itself')"></button>
+                        <button class="x" x-show="h && ($store.ui.pairs.length > 1 || p.files.some(Boolean))" @click="dropPair(i)" :title="t('Remove')">&times;</button>
+                      </div>
+                      <div class="bundle-row">
+                        <small class="dim" x-text="t('Weight')"></small>
+                        <input type="range" class="lora-w" min="-2" max="2" step="0.05" x-model.number="p.w[h]" :title="t('Weight')" :aria-label="t('Weight')" :disabled="!p.on">
+                        <output class="dim" x-text="p.on ? p.w[h].toFixed(2) : t('off')"></output>
+                      </div>
+                    </div>
+                  </template>
+                  <label class="bundle-row"><small class="dim grow" x-text="t('Steps')"></small>
+                    <input type="number" class="steps" min="1" :max="MAX_STEPS" step="1" :value="$store.ui.halfSteps[h]" @change="setHalfSteps(h, $el.value); $el.value = $store.ui.halfSteps[h]"></label>
+                </div>
+              </template>
+              <button class="link" @click="addPair()" x-show="$store.ui.pairs.length < 3 && pickItems('loras').length" x-text="t('+ Add a pair of LoRAs (up to 3)')"></button>
+            </div>
+          </template>
+          <div class="model-halves" :class="{ one: halves() }">
+            <div class="loras" x-show="!halves()">
+              <span class="cap-text lora-cap">LoRA<small class="dim" x-show="pickItems('loras').length" x-text="t(LORA_NOTE)" :title="t(LORA_NOTE)"></small></span>
               <template x-for="(l, i) in $store.ui.loras" :key="l.id">
                 <div class="lora-card" :class="{ off: l.name && !l.on }" :title="l.on ? '' : t('Off: not used in generation')">
                   <div class="bundle-row">
@@ -375,7 +424,7 @@
               <button class="link" @click="addLora()" x-show="ownLoras() < 3 && pickItems('loras').length" x-text="t('+ Add LoRA (up to 3)')"></button>
             </div>
             <div class="sampling">
-              <div class="bundle-row top">
+              <div class="bundle-row top" x-show="!halves()">
                 <div class="cap grow"><small x-text="t('Speed')"></small>
                   <div class="seg small">
                     <template x-for="sp in model().speeds" :key="sp.id">
@@ -541,7 +590,7 @@
       <!-- Video: everything is on one tab, in sight before a picture or a file is chosen; the size and the seed follow in Basics -->
       <template x-if="$store.ui.mode === 'video'">
         <div class="mode-tab clip-tab">
-          <div class="slots" :class="`n${clipPictures().length}`">
+          <div class="slots" x-show="clipPictures().length" :class="`n${clipPictures().length}`">
             <template x-for="p in clipPictures()" :key="p.key">
               <div class="slot" :class="{ full: $store.ui[p.key] }" @dragover.prevent @drop.prevent="readFile($event.dataTransfer.files[0], (d) => setClipPicture(p.key, d), CLIP_SIDE)">
                 <button class="fill" @click="pickClipPicture(p.key)" :title="$store.ui[p.key] ? t('Click to choose another picture') : t('Add picture')" :aria-label="t(p.label)">
@@ -554,15 +603,18 @@
               </div>
             </template>
           </div>
+          <div class="dim line" x-show="!clipPictures().length" x-text="t('This model makes a video from the text alone.')"></div>
           <div class="flow">
-            <button @click="useResultInVideo()" :disabled="!hasResult()" x-text="t('Use current result')"></button>
+            <button x-show="clipPictures().length" @click="useResultInVideo()" :disabled="!hasResult()" x-text="t('Use current result')"></button>
             <div class="ctl" :title="clipInfo()"><span x-text="t('Length')"></span>
               <div class="seg small">
                 <template x-for="x in CLIP_LENGTHS" :key="x">
-                  <button :class="{ active: clipLength() === x }" :disabled="!clipLengths().includes(x)" @click="$store.ui.clipLen = x"
-                          :title="clipTooLong(x)" x-text="`${x} s`"></button>
+                  <button :class="{ active: clipLength() === x }" :style="clipRisk(x) ? 'color: var(--warn)' : ''" @click="$store.ui.clipSec = x"
+                          :title="clipRisk(x)" x-text="`${x} s`"></button>
                 </template>
               </div>
+              <input type="number" class="clock" min="0.1" :max="CLIP_MAX" step="any" :value="clipLength()" @change="setClipLength($el.value); $el.value = clipLength()"
+                     :title="t('Any length, in seconds')" :aria-label="t('Any length, in seconds')">
             </div>
             <!-- Together: the sound alone in a line said nothing (user, 2026-12-28). -->
             <div class="pair" x-show="hiresRule() || clipHasSound()">
@@ -595,7 +647,7 @@
           <div class="row nowrap">
             <span class="dim" x-text="t('Model')"></span>
             <button class="grow file-pick" @click="openPicker($el, 'cn')" x-text="pickText('cn')" :title="pickTitle(cnPart())"></button>
-            <b :class="cnPart().have ? 'ok' : 'bad'" x-text="cnPart().have ? '✓' : '✗'"></b>
+            <b :class="cnPart().have && !cnPart().broken ? 'ok' : 'bad'" x-text="cnPart().have && !cnPart().broken ? '✓' : '✗'"></b>
             <button class="link" x-show="!cnPart().have" @click="S().getParts = [{ role: 'ControlNet' }]" x-text="t('Where to get…')"></button>
           </div>
           <div class="types" :title="t('What the picture tells the model: edges, depth, a pose… Every map is made from any picture; a ready map is used as it is.')">
@@ -649,7 +701,7 @@
           <span class="dim" x-show="$store.ui.input && ['inpaint', 'outpaint'].includes($store.ui.mode)" x-text="`${$store.ui.inputW}×${$store.ui.inputH}`"></span>
 
           <!-- IMG2IMG and Edit -->
-          <div class="ctl" x-show="scalesInput()" :title="t(INPUT_SIZE_NOTE)"><span x-text="t('Size')"></span>
+          <div class="ctl" x-show="scalesInput()" :title="inputNote()"><span x-text="t('Size')"></span>
             <div class="seg small">
               <template x-for="x in inputSides()" :key="x">
                 <button :class="{ active: $store.ui.side === x }" @click="$store.ui.side = x" x-text="sideLabel(x)"></button>
@@ -1036,7 +1088,7 @@
       <p class="hint" x-text="t('The page has the original file: make int8 or int4 of it on the Quantization tab.')"></p>
     </section>
     <p class="hint" x-show="$store.ui.getParts.some((p) => p.role === 'Model') && alsoTested().length"><span x-text="t(advised().length ? 'Also tested: slow on this PC or too large for it' : 'Models we tested (others can work too)')"></span>:
-      <template x-for="m in alsoTested()" :key="m.id"><span><a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> <span x-text="m.role ? `(${t(m.role)})` : ''"></span>; </span></template></p>
+      <template x-for="(m, i) in alsoTested()" :key="m.id"><span><a :href="m.page" target="_blank" rel="noopener" x-text="m.name"></a> <span x-text="m.role ? `(${t(m.role)})` : ''"></span><span x-text="i < alsoTested().length - 1 ? '; ' : ''"></span></span></template></p>
     <div class="row">
       <button class="primary" @click="recheckFiles()" x-text="t('Check again')"></button>
     </div>

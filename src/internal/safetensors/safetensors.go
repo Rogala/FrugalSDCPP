@@ -163,7 +163,17 @@ func openOne(path string) (*File, error) {
 		out.Tensors = append(out.Tensors, t)
 		out.ByName[name] = t
 	}
-	sort.Slice(out.Tensors, func(i, j int) bool { return out.Tensors[i].Offset < out.Tensors[j].Offset })
+	// An empty tensor has the offset of its neighbour; without a fixed order the same file would convert to different bytes.
+	sort.Slice(out.Tensors, func(i, j int) bool {
+		a, b := out.Tensors[i], out.Tensors[j]
+		if a.Offset != b.Offset {
+			return a.Offset < b.Offset
+		}
+		if a.Size != b.Size {
+			return a.Size > b.Size
+		}
+		return a.Name < b.Name
+	})
 	return out, nil
 }
 

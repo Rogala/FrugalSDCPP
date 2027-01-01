@@ -42,3 +42,20 @@ func TestSave(t *testing.T) {
 		t.Fatal("accepted a non-PNG")
 	}
 }
+
+// The name tells what made the file; words of the prompt do not get into it.
+func TestName(t *testing.T) {
+	line := "Steps: 8, Sampler: euler_a, CFG scale: 1, Seed: 4, Size: 1280x704, Model: ltx-2.5-22b-distilled_fsdcpp_int8, Mode: video, Frames: 121, FPS: 24, Upscaler: ltx-x2, Version: FrugalSDCPP 0.4.0"
+	for _, c := range []struct{ params, mode, want string }{
+		{"a car, Model: wrong, Size: 1x1\nNegative prompt: Model: bad\n" + line, "video", "ltx-2.5-22b-distilled_int8-1280x704-5s-seed4"},
+		{"x\nSteps: 8, Size: 640x640, Model: wan2.2_i2v_high_noise_14B_fsdcpp_int8, Mode: video, Frames: 49, FPS: 24", "video", "wan2.2_i2v_14B_int8-640x640-2s-seed4"},
+		{"x\nSteps: 4, Size: 512x512, Model: ../..\\C:/Модель*?, Mode: inpaint", "Inpaint", "C-512x512-inpaint-seed4"},
+		{"Size: 1024x1024, Mode: upscale, Upscaler: seedvr2_7b, Upscale by: 2", "upscale", "seedvr2_7b-1024x1024-upscale-seed4"},
+		{"x\nSteps: 4, Size: 512x512", "create", "create-4"},
+		{"", "", "image-4"},
+	} {
+		if got := name(c.params, c.mode, 4); got != c.want {
+			t.Errorf("%q: %q, want %q", c.params, got, c.want)
+		}
+	}
+}

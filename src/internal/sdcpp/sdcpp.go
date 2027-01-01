@@ -68,7 +68,7 @@ var Builds = map[string]Build{
 	"cuda12": {Name: "cuda12", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12)",
 		Page: "https://github.com/leejet/stable-diffusion.cpp/releases/tag/" + Tag,
 		Assets: []Asset{
-			{officialURL + "sd-master-96eeca1-bin-win-cuda12-x64.zip", "dd602403ad2b1fd9a10971ddf87d6e21a7c5e3aaa756379d66620bac013eb639", 450309156},
+			{officialURL + "sd-master-400a530-bin-win-cuda12-x64.zip", "5418d1f04722f90dcbe6355371769899b677ada42e02af088ad62c6f86093b54", 469140199},
 			{officialURL + "cudart-sd-bin-win-cu12-x64.zip", "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", 563452046},
 		}},
 	"vulkan": {Name: "vulkan", Title: "stable-diffusion.cpp for AMD and other cards (Vulkan, with the FrugalSDCPP patches), included"},
@@ -76,7 +76,7 @@ var Builds = map[string]Build{
 }
 
 // Tag is the stable-diffusion.cpp release every build is made from (also $SdTag in etc/setup.ps1).
-const Tag = "master-1282-96eeca1"
+const Tag = "master-1352-400a530"
 
 const officialURL = "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + Tag + "/"
 
@@ -114,7 +114,7 @@ func Better(hw hardware.Info, dir string) *Build {
 
 // oldStamps are the builds people may still have: the official one (no stamp) and our earlier ones. A stamp that is not
 // here is a build newer than this program or somebody's own: it is left alone. Add the stamp a new pin replaces.
-var oldStamps = map[string]bool{"": true, "6024016a3261": true}
+var oldStamps = map[string]bool{"": true, "6024016a3261": true, "3f8aac4e4e27": true}
 
 // Outdated reports whether dir has an older build than the pinned b. Without our patches ControlNet for Anima fails and
 // the lite ControlNets of Z-Image draw a blur.
@@ -168,24 +168,25 @@ func Settle(dir string, b Build, wait time.Duration) (bool, error) {
 
 // linuxCUDA is our own build (etc/build-sdcpp-linux.sh, with etc/patches): stable-diffusion.cpp publishes no CUDA
 // build for Linux. It has code for every card from Maxwell (GTX 9xx) to Blackwell (RTX 50xx) and the CUDA runtime.
-var linuxCUDA = Build{Name: "cuda12", Stamp: "3f8aac4e4e27", Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12, with the FrugalSDCPP patches)",
-	Page: "https://github.com/Rogala/FrugalSDCPP/releases/tag/" + linuxCUDATag,
-	Assets: []Asset{{"https://github.com/Rogala/FrugalSDCPP/releases/download/" + linuxCUDATag +
-		"/sdcpp-linux-cuda-full-3f8aac4e4e27-linux-x64.tar.gz",
-		"fe9f163eee9f879b65cac4816be33d20a977025e2970f2f34f827c71a992ceaa", 978960799}}}
+var linuxCUDA = Build{Name: "cuda12", Stamp: cudaStamp, Title: "stable-diffusion.cpp for NVIDIA cards (CUDA 12, with the FrugalSDCPP patches)",
+	Page:   cudaPage,
+	Assets: []Asset{{cudaURL + "linux-x64.tar.gz", "1a280349a3cd1a5c4276981b51d01f2ec3c188acd228b3a095a3d3b1155074e2", 995383504}}}
 
 // windowsCUDA is our own build (etc/build-sdcpp.ps1 -Backend cuda -CudaArch all) for the same cards, with the CUDA and
-// Visual C++ runtimes. To switch to a new build, change the tag, the stamp, the name, the size and the SHA-256.
-var windowsCUDA = Build{Name: "cuda12", Stamp: "3f8aac4e4e27", Title: linuxCUDA.Title,
-	Page: "https://github.com/Rogala/FrugalSDCPP/releases/tag/" + windowsCUDATag,
-	Assets: []Asset{{"https://github.com/Rogala/FrugalSDCPP/releases/download/" + windowsCUDATag +
-		"/sdcpp-cuda-3f8aac4e4e27-win-x64.zip",
-		"98da6cdf2c1a0ec5019dd59a8990ed4f438dc1adbc2f2723364fbe5c3c6db404", 934719848}}}
+// Visual C++ runtimes.
+var windowsCUDA = Build{Name: "cuda12", Stamp: cudaStamp, Title: linuxCUDA.Title,
+	Page:   cudaPage,
+	Assets: []Asset{{cudaURL + "win-x64.zip", "d2901ed69f8d9dc9e3b445ed54cf4c96c78c8f8c8a190b43db59cb9c08dbeb0c", 951631744}}}
 
-const windowsCUDATag = "windows-cuda-3f8aac4e4e27"
-
-// linuxCUDATag is a release of its own, so that new versions of FrugalSDCPP can go on using the same 1 GB archive.
-const linuxCUDATag = "linux-cuda-3f8aac4e4e27"
+// Both CUDA engines are in the same release as the program (user, 2027-01-01). A later version that keeps the engine
+// keeps cudaRelease too, so nobody downloads 1 GB again: never delete that release. For a new engine change cudaRelease,
+// cudaStamp, the number after "sdcpp" and both sizes and SHA-256.
+const (
+	cudaRelease = "0.4.0-beta"
+	cudaStamp   = "74a6e417d7ea"
+	cudaPage    = "https://github.com/Rogala/FrugalSDCPP/releases/tag/v" + cudaRelease
+	cudaURL     = "https://github.com/Rogala/FrugalSDCPP/releases/download/v" + cudaRelease + "/FrugalSDCPP-" + cudaRelease + "-CUDA-sdcpp1352-"
+)
 
 func init() {
 	b := linuxCUDA
@@ -233,6 +234,15 @@ func Tuning(g *hardware.GPU) (offload, tiling bool) {
 		return false, false
 	}
 	return g.VRAMMB < 6*1024, g.VRAMMB <= 4*1024
+}
+
+// Attentions are the attention kernels to choose from on build b: only our own builds, which carry patches.stamp, are known
+// to have them.
+func Attentions(dir string, b Build, hw hardware.Info) []string {
+	if _, err := os.Stat(filepath.Join(dir, b.Name, "patches.stamp")); err != nil {
+		return nil
+	}
+	return hw.Attentions(b.Name)
 }
 
 // Progress is a download's state for the UI.
@@ -326,7 +336,8 @@ func (d *Downloader) fetch(ctx context.Context, dir string, b Build) error {
 	final := filepath.Join(dir, b.Name)
 	if Installed(dir, b) { // an engine may run from it: Settle swaps them later
 		// The old one is deleted then, so the new one must show first that it starts on this PC (an antivirus, a missing library).
-		if Describe(filepath.Join(unpack, exe("sd-server")), b.Name).Version == "" {
+		// A minute: right after the unpacking the antivirus reads 1 GB, and 5 s were once not enough on an SSD (home, 2027-01-01).
+		if Describe(filepath.Join(unpack, exe("sd-server")), b.Name, time.Minute).Version == "" {
 			_ = os.RemoveAll(unpack)
 			return errors.New("the new engine does not start on this PC, the old one stays")
 		}

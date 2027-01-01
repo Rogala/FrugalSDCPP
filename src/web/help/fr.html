@@ -140,7 +140,14 @@
 <p>SeedVR2 et RelayVSR ont besoin de leur propre VAE dans <code>models/vae</code> ; il se met en place tout seul. Ils inventent les détails ajoutés, un petit visage peut donc changer un peu.</p>
 
 <h2 id="makevideo">Créer une vidéo</h2>
-<p>Choisissez un modèle qui crée des vidéos, LTX-2.3 ou Wan 2.2 5B, et l'onglet [[Image/Video]] passe à la vidéo. Pour LTX-2.3, il faut cinq fichiers : le modèle, l'encodeur de texte Gemma 3 12B et la text projection dans <code>text_encoders</code>, le VAE vidéo et le VAE audio dans <code>vae</code>. Wan 2.2 5B est destiné aux PC avec moins de mémoire : sa qualité est inférieure et il n'en demande que trois : le modèle, l'encodeur de texte UMT5-XXL et le VAE de Wan 2.2. Avec sa LoRA Turbo dans <code>loras</code>, il crée une vidéo en 4 étapes au lieu de 30 ; il n'a ni dernière image, ni son, ni upscaler. FFmpeg est nécessaire pour les deux. Le programme met lui-même les fichiers qui conviennent ; dans le bloc [[Model]], vous pouvez choisir chacun d'eux, y compris l'upscaler.</p>
+<p>Choisissez un modèle qui crée des vidéos, et l'onglet [[Image/Video]] passe à la vidéo. Le programme met lui-même les fichiers qui conviennent ; dans le bloc [[Model]], vous pouvez choisir chacun d'eux, y compris l'upscaler. FFmpeg est nécessaire pour tous.</p>
+<table>
+  <tr><th>Modèle</th><th>Ce qu'il apporte et les fichiers qu'il demande</th></tr>
+  <tr><td>LTX 2.5</td><td>Les meilleures vidéos, avec le son ; une personne peut y dire vos mots. Fichiers : le modèle, l'encodeur de texte Gemma 4 12B, et les mêmes VAE vidéo, VAE audio et upscalers que LTX-2.3. À partir de 32 Go de RAM en int4, de 48 Go en int8.</td></tr>
+  <tr><td>LTX-2.3</td><td>Des vidéos avec le son. Fichiers : le modèle, l'encodeur de texte Gemma 3 12B et la text projection dans <code>text_encoders</code>, le VAE vidéo et le VAE audio dans <code>vae</code>. À partir de 32 Go de RAM en int4.</td></tr>
+  <tr><td>Wan 2.2 14B</td><td>Des détails nets, pas de son, lent. Il en existe deux sortes : à partir d'un texte et à partir d'une image. Fichiers : les deux moitiés du modèle, l'encodeur de texte UMT5-XXL et le VAE de Wan 2.1. Testé sur un PC avec 64 Go de RAM.</td></tr>
+  <tr><td>Wan 2.2 5B</td><td>Pour les PC avec moins de mémoire : qualité inférieure, ni son, ni dernière image, ni upscaler. Fichiers : le modèle, l'encodeur de texte UMT5-XXL et le VAE de Wan 2.2. Avec sa LoRA Turbo dans <code>loras</code>, 4 étapes suffisent au lieu de 30.</td></tr>
+</table>
 <ol>
   <li><b>Décrivez la scène</b> en anglais : ce que l'on voit, qui bouge et comment, ce que fait la caméra, quels sons on entend.</li>
   <li><b>Ajoutez des images si vous le souhaitez.</b> La vidéo commence par [[First picture]] et se termine par [[Last picture]]. Les deux peuvent rester vides : la vidéo est alors créée à partir du texte seul.</li>
@@ -149,8 +156,13 @@
 </ol>
 <ul>
   <li><b>Commencez petit :</b> 1–2 secondes et la plus petite taille. Après la première vidéo, le programme sait combien de temps prendra la suivante.</li>
+  <li><b>Vous décidez de la durée et de la taille :</b> tout peut être essayé. Si une vidéo risque de ne pas tenir en mémoire ou d'être moins bonne, le programme prévient dans la ligne du haut, sans l'interdire.</li>
   <li><b>Le temps et la mémoire augmentent</b> avec la durée et la taille. Si la mémoire manque, réduisez l'une des deux.</li>
   <li><b>Vidéos nettes en 720p et plus :</b> laissez [[Upscaler]] activé. Le modèle crée une vidéo plus petite, l’agrandit lui-même et la termine. ×2 est plus rapide ; ×1.5 part d’une vidéo plus grande et prend environ un tiers de temps en plus. Les fichiers vont dans <code>models/latent_upscale_models</code> ; s’ils manquent, [[Where to get…]] montre la page.</li>
+  <li><b>Un visage qui parle</b> demande une grande image : 1024×1024 ou plus, ou [[Upscaler]] désactivé. Dans une petite vidéo avec ×2, les dents sont mal rendues.</li>
+  <li><b>Wan 2.2 14B</b> a deux moitiés, [[Beginning]] et [[Finish]]. Ses LoRA d'accélération vont aussi par paires, une pour chaque moitié : les 8 étapes sont réglées pour elles, sans elles les mouvements sont différents. Gardez ces fichiers sur un SSD : la même vidéo a pris 233 secondes depuis un SSD et 825 depuis un disque dur.</li>
+  <li><b>Votre propre photo comme première image :</b> choisissez dans [[Shape]] un format proche de celui de la photo, sinon ses bords seront coupés. Le programme prévient et indique le format qui la garde entière.</li>
+  <li><b>Pour arrêter un long travail :</b> [[Stop]] attend la fin de l'étape. Au bout de trois secondes, le bouton devient [[Stop now]] et arrête le travail aussitôt. Le démarrage suivant est plus long, car le modèle est relu.</li>
   <li><b>VAE</b> (Wan 2.2 5B) : avec [[Fast]] et un petit fichier supplémentaire, la vidéo est prête plusieurs fois plus tôt ; [[Exact]] est plus net quand la vidéo commence par une image.</li>
   <li>[[Sound]] : le modèle crée le son en même temps que l'image. Désactivez-le pour enregistrer une vidéo muette.</li>
   <li><b>Vous pouvez fermer la page :</b> la vidéo est quand même créée et enregistrée. Seul le programme doit rester ouvert.</li>
@@ -229,7 +241,7 @@
   <li><b>Ouvrez une image</b> pour voir son prompt, son modèle, son seed et les autres réglages.</li>
   <li>[[Use these settings]] les remet dans les champs, pour refaire l'image ou la changer un peu.</li>
   <li>[[To input]] prend l'image pour la modifier, [[Save a copy]] l'enregistre où vous voulez.</li>
-  <li><b>Sur le disque,</b> les images sont dans <code>outputs</code>, un dossier par jour. Le prompt et les réglages sont écrits dans le fichier PNG : pensez-y quand vous l'envoyez à quelqu'un.</li>
+  <li><b>Sur le disque,</b> les images sont dans <code>outputs</code>, un dossier par jour. Le prompt et les réglages sont écrits dans le fichier PNG : pensez-y quand vous l'envoyez à quelqu'un. Le nom indique le modèle, la taille et la seed : <code>00012-z_image_turbo_int8-1024x1024-seed42.png</code>.</li>
   <li><b>On ne peut rien supprimer ici,</b> donc rien ne se perd par accident. Supprimez les fichiers dans le dossier lui-même.</li>
 </ul>
 
@@ -238,6 +250,8 @@
   <li>[[Test of this PC]] : refaites-le après un changement de carte graphique ou un ajout de mémoire.</li>
   <li>[[Backend]] : ce qui fait les images. CUDA est pour les cartes NVIDIA, Vulkan pour toutes les cartes, CPU est le processeur seul. [[Auto (recommended)]] prend le meilleur qui marche.</li>
   <li>[[CPU threads]] : laissez vide. Un nombre plus petit laisse de la puissance aux autres programmes, mais les images prennent plus de temps.</li>
+  <li>[[Text encoder]], [[VAE]] : « Auto » convient à presque tous les PC. Le processeur aide quand une partie ne tient pas dans la carte graphique ou que son pilote échoue. Il est en général plus lent.</li>
+  <li>[[Attention]] est la façon de calculer les étapes ; la liste ne montre que ce que votre carte peut exécuter. [[Auto (recommended)]] prend SageAttention 2++ sur les cartes RTX 40 et 50, qui peut diviser par deux les étapes des longues vidéos. Les autres sont à essayer : choisissez-en une, refaites la même image avec le même seed et comparez. Si l’image est blanche, abîmée ou échoue, revenez à « Auto » et dites-le-nous.</li>
   <li><b>VAE tiling</b> fait la dernière étape par morceaux. Cela demande moins de mémoire et c'est un peu plus lent. Activez-le si le programme échoue tout à la fin d'une image.</li>
   <li>[[Live preview while generating]] montre l'image pendant qu'elle se fait. [[Preview decoder]] : l'intégré est grossier et ne prend pas de temps, un fichier TAE est plus net, le VAE est exact mais lent.</li>
   <li>[[Version]] : une nouvelle version de FrugalSDCPP est proposée en haut de la page. [[Update]] la télécharge, remplace le programme et le redémarre ; les modèles, les images et les réglages restent. L'ancienne version est dans <code>previous</code> : pour revenir en arrière, fermez le programme et copiez les fichiers de ce dossier par-dessus les nouveaux.</li>
@@ -256,7 +270,7 @@
 <h3>Docker</h3>
 <ul>
   <li><b>Le dossier est le même :</b> mettez les modèles dans le dossier <code>models</code> de votre PC, les images apparaissent dans <code>outputs</code>.</li>
-  <li><b>Le programme ne voit que les dossiers qu'on lui donne.</b> Pour des modèles situés ailleurs, ajoutez <code>-v /chemin/des/modeles:/more</code> à <code>docker run</code> et écrivez <code>/more</code> dans [[Settings]], [[Folders]].</li>
+  <li><b>Le programme ne voit que les dossiers qu'on lui donne.</b> Pour des modèles situés ailleurs, ajoutez <code>-v /chemin/des/modeles:/more</code> à <code>docker run</code> et écrivez <code>/more</code> dans [[Settings]], [[Folders]]. Le programme respecte aussi la limite de mémoire du conteneur (<code>--memory</code>).</li>
   <li><b>Une carte NVIDIA</b> demande <code>--runtime nvidia --gpus all</code>, une carte AMD <code>--device /dev/dri</code>. Sans cela, c'est le processeur qui travaille. Les commandes complètes sont dans <code>README.md</code>.</li>
 </ul>
 
@@ -264,7 +278,7 @@
 <table>
   <tr><th>Ce qui arrive</th><th>Ce qu'il faut faire</th></tr>
   <tr><td>Le modèle n'est pas dans la liste</td><td>Vérifiez que le fichier est un <code>.safetensors</code>, qu'il est entièrement téléchargé et qu'il se trouve dans <code>models/diffusion_models</code>. Appuyez ensuite sur [[Rescan models]].</td></tr>
-  <tr><td>✗ à côté d'un fichier</td><td>Le fichier n'est pas dans le dossier. Appuyez sur [[Where to get…]].</td></tr>
+  <tr><td>✗ à côté d'un fichier</td><td>Le fichier n'est pas dans le dossier ou il est abîmé, par exemple pas téléchargé jusqu'au bout. Appuyez sur [[Where to get…]] et téléchargez-le de nouveau.</td></tr>
   <tr><td>[[Convert this file to int8 first]]</td><td>Le moteur ne sait pas lire ce genre de fichier. Ouvrez [[Quantization]], faites-en un fichier int8, et il sera choisi tout seul.</td></tr>
   <tr><td>Pas assez de mémoire</td><td>Fermez les autres programmes, choisissez une taille plus petite, puis un modèle int4 et un text encoder int8.</td></tr>
   <tr><td>Échec tout à la fin</td><td>Le VAE manque de mémoire. Activez VAE tiling dans [[Settings]] ou choisissez une taille plus petite.</td></tr>

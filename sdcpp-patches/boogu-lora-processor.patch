@@ -1,0 +1,11 @@
+--- a/src/name_conversion.cpp
++++ b/src/name_conversion.cpp
+@@ -1822,7 +1822,7 @@
+         }
+ 
+         size_t pos = name.find(".processor");
+-        if (pos != std::string::npos) {
++        if (pos != std::string::npos && !sd_version_is_boogu_image(version)) {  // a real layer name in Boogu
+             name.replace(pos, strlen(".processor"), "");
+         }
+ 

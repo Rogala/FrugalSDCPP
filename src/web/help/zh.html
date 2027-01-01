@@ -140,7 +140,14 @@
 <p>SeedVR2 和 RelayVSR 需要各自的 VAE，放在 <code>models/vae</code> 中，会自动选用。它们添加的细节是推测出来的，所以很小的脸可能会略有变化。</p>
 
 <h2 id="makevideo">制作视频</h2>
-<p>选择能制作视频的模型（LTX-2.3 或 Wan 2.2 5B），[[Image/Video]] 标签页就会切换为视频。LTX-2.3 需要五个文件：模型本身，放在 <code>text_encoders</code> 里的文本编码器 Gemma 3 12B 和 text projection，以及放在 <code>vae</code> 里的视频 VAE 和音频 VAE。Wan 2.2 5B 适合内存较小的电脑：画质较低，只需三个文件：模型本身、文本编码器 UMT5-XXL 和 Wan 2.2 的 VAE。把它的 Turbo LoRA 放入 <code>loras</code> 后，只需 4 步而不是 30 步即可制作视频；它没有最后一张图片、声音和放大器。两者都需要 FFmpeg。程序会自动填入合适的文件；在 [[Model]] 区块里，每个文件（包括放大器）都可以自己选择。</p>
+<p>选择能制作视频的模型，[[Image/Video]] 标签页就会切换为视频。程序会自动填入合适的文件；在 [[Model]] 区块里，每个文件（包括放大器）都可以自己选择。所有模型都需要 FFmpeg。</p>
+<table>
+  <tr><th>模型</th><th>特点和所需文件</th></tr>
+  <tr><td>LTX 2.5</td><td>效果最好的视频，带声音；画面中的人可以说出您写的话。文件：模型本身、文本编码器 Gemma 4 12B，以及与 LTX-2.3 相同的视频 VAE、音频 VAE 和放大器。int4 需要 32 GB 以上内存，int8 需要 48 GB 以上。</td></tr>
+  <tr><td>LTX-2.3</td><td>带声音的视频。文件：模型本身，放在 <code>text_encoders</code> 里的文本编码器 Gemma 3 12B 和 text projection，放在 <code>vae</code> 里的视频 VAE 和音频 VAE。int4 需要 32 GB 以上内存。</td></tr>
+  <tr><td>Wan 2.2 14B</td><td>细节干净，没有声音，速度慢。有两种：从文字生成和从图片生成。文件：模型的两个部分、文本编码器 UMT5-XXL 和 Wan 2.1 的 VAE。已在 64 GB 内存的电脑上测试。</td></tr>
+  <tr><td>Wan 2.2 5B</td><td>适合内存较小的电脑：画质较低，没有声音、最后一张图片和放大器。文件：模型本身、文本编码器 UMT5-XXL 和 Wan 2.2 的 VAE。把它的 Turbo LoRA 放入 <code>loras</code> 后，只需 4 步而不是 30 步。</td></tr>
+</table>
 <ol>
   <li><b>用英语描述场景：</b>能看到什么，谁在怎样移动，镜头怎样运动，能听到什么声音。</li>
   <li><b>可以添加图片。</b>视频从 [[First picture]] 开始，到 [[Last picture]] 结束。两者都可以留空，这时只根据文字制作视频。</li>
@@ -149,8 +156,13 @@
 </ol>
 <ul>
   <li><b>先从小的开始：</b>1–2 秒和最小的尺寸。完成第一个视频后，程序就知道下一个需要多久。</li>
+  <li><b>长度和尺寸由您决定：</b>任何值都可以尝试。如果视频可能超出内存或效果变差，程序会在顶部一行提醒，但不会禁止。</li>
   <li><b>时间和内存</b>会随时长和尺寸增加。内存不足时，请减小其中之一。</li>
   <li><b>720p 及以上的清晰视频：</b>保持 [[Upscaler]] 开启。模型先生成较小的视频，再自行放大并完成。×2 更快；×1.5 从较大的视频开始，大约多花三分之一的时间。放大器文件放在 <code>models/latent_upscale_models</code>；如果缺少，[[Where to get…]] 会显示页面。</li>
+  <li><b>说话的人脸</b>需要较大的画面：1024×1024 或更大，或关闭 [[Upscaler]]。小尺寸视频配合 ×2 时，牙齿效果不好。</li>
+  <li><b>Wan 2.2 14B</b> 分为两个部分：[[Beginning]] 和 [[Finish]]。它的加速 LoRA 也是成对的，每个部分一个：8 步是按它们设置的，没有它们动作会不同。请把这些文件放在 SSD 上：同一个视频从 SSD 读取用了 233 秒，从机械硬盘读取用了 825 秒。</li>
+  <li><b>用自己的照片作第一张图片：</b>请在 [[Shape]] 中选择与照片接近的比例，否则边缘会被裁掉。程序会提醒，并指出能保留整张照片的比例。</li>
+  <li><b>要结束耗时的任务：</b>[[Stop]] 会等当前步骤完成。三秒后按钮变为 [[Stop now]]，可立即结束。下次启动会久一些，因为要重新读取模型。</li>
   <li><b>VAE</b>（Wan 2.2 5B）：[[Fast]] 借助一个小的附加文件，视频可快数倍完成；[[Exact]] 在视频从图片开始时更清晰。</li>
   <li>[[Sound]]：模型会连同画面一起生成声音。关闭后保存无声视频。</li>
   <li><b>可以关闭页面：</b>视频仍会制作并保存。只需让程序本身保持运行。</li>
@@ -229,7 +241,7 @@
   <li><b>打开一张图片</b>可以看到它的提示词、模型、seed 和其他设置。</li>
   <li>[[Use these settings]] 把这些设置放回各栏，便于重做这张图或稍作修改。</li>
   <li>[[To input]] 把图片用于修改，[[Save a copy]] 保存到您选择的位置。</li>
-  <li><b>在硬盘上，</b>图片位于 <code>outputs</code>，每天一个文件夹。提示词和设置写在 PNG 文件内部：把文件发给别人时请记住这一点。</li>
+  <li><b>在硬盘上，</b>图片位于 <code>outputs</code>，每天一个文件夹。提示词和设置写在 PNG 文件内部：把文件发给别人时请记住这一点。文件名会标明模型、尺寸和种子：<code>00012-z_image_turbo_int8-1024x1024-seed42.png</code>。</li>
   <li><b>这里不能删除任何东西，</b>所以不会误删。请直接在文件夹中删除文件。</li>
 </ul>
 
@@ -238,6 +250,8 @@
   <li>[[Test of this PC]]：更换显卡或增加内存后请重新测试。</li>
   <li>[[Backend]]：用什么来制作图片。CUDA 用于 NVIDIA 显卡，Vulkan 用于任何显卡，CPU 是只用处理器。[[Auto (recommended)]] 会选择可用的最佳方式。</li>
   <li>[[CPU threads]]：请留空。较小的数字会给其他程序留出性能，但制图更慢。</li>
+  <li>[[Text encoder]], [[VAE]]：“自动”适合大多数电脑。当某部分放不进显卡或显卡驱动出错时，可改用处理器。通常会更慢。</li>
+  <li>[[Attention]]：步骤的计算方式，列表只显示您的显卡可能支持的选项。[[Auto (recommended)]] 在 RTX 40 和 50 显卡上使用 SageAttention 2++，长视频的每步时间可减半。其他选项供您尝试：选择一个，用相同的种子生成同一张图片并比较。如果图片全白、损坏或失败，请改回“自动”并告诉我们。</li>
   <li><b>VAE tiling</b> 把最后一步分块完成。占用内存更少，但稍慢。如果程序总在图片快完成时出错，请开启它。</li>
   <li>[[Live preview while generating]] 在制作过程中显示图片。[[Preview decoder]]：内置的较粗略但不花时间，TAE 文件更清晰，VAE 准确但慢。</li>
   <li>[[Version]]：FrugalSDCPP 的新版本会显示在页面顶部。[[Update]] 会下载新版本、替换程序并重新启动；模型、图片和设置都会保留。旧版本在 <code>previous</code> 中：要退回，请关闭程序，把那里的文件复制并覆盖新文件。</li>
@@ -256,7 +270,7 @@
 <h3>Docker</h3>
 <ul>
   <li><b>文件夹是同一个：</b>把模型放进您电脑上的 <code>models</code> 文件夹，图片出现在 <code>outputs</code> 中。</li>
-  <li><b>程序只能看到提供给它的文件夹。</b>要使用其他位置的模型，请在 <code>docker run</code> 中加入 <code>-v /模型路径:/more</code>，并在 [[Settings]] 的 [[Folders]] 中写入 <code>/more</code>。</li>
+  <li><b>程序只能看到提供给它的文件夹。</b>要使用其他位置的模型，请在 <code>docker run</code> 中加入 <code>-v /模型路径:/more</code>，并在 [[Settings]] 的 [[Folders]] 中写入 <code>/more</code>。程序也会遵守容器的内存限制（<code>--memory</code>）。</li>
   <li><b>NVIDIA 显卡</b>需要 <code>--runtime nvidia --gpus all</code>，AMD 显卡需要 <code>--device /dev/dri</code>。没有这些参数时由处理器工作。完整命令见 <code>README.md</code>。</li>
 </ul>
 
@@ -264,7 +278,7 @@
 <table>
   <tr><th>现象</th><th>怎么办</th></tr>
   <tr><td>列表中没有该模型</td><td>请确认文件是 <code>.safetensors</code>，已完整下载，并位于 <code>models/diffusion_models</code>。然后点击 [[Rescan models]]。</td></tr>
-  <tr><td>文件旁边有 ✗</td><td>文件夹中没有该文件。点击 [[Where to get…]]。</td></tr>
+  <tr><td>文件旁边有 ✗</td><td>文件不在文件夹里，或者已损坏，例如没有下载完整。请按 [[Where to get…]] 重新下载。</td></tr>
   <tr><td>[[Convert this file to int8 first]]</td><td>引擎无法读取这种文件。打开 [[Quantization]]，用它制作 int8 文件，新文件会自动选用。</td></tr>
   <tr><td>内存不足</td><td>关闭其他程序，选择更小的尺寸，再换用 int4 模型和 int8 的 text encoder。</td></tr>
   <tr><td>在最后一刻出错</td><td>VAE 的内存不够。请在 [[Settings]] 中开启 VAE tiling，或选择更小的尺寸。</td></tr>

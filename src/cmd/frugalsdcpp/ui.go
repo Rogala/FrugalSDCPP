@@ -262,6 +262,10 @@ func startEngine(path string) *api.Server {
 			cfg.TextOnCPU = srv.GPU != nil && srv.GPU.Small()
 		}
 		cfg.Server = sdcpp.Server(cfg.SdcppDir, b)
+		if b.Name != "cpu" {
+			cfg.RAMGB = hw.RAMGB
+		}
+		cfg.Attentions = sdcpp.Attentions(cfg.SdcppDir, b, hw)
 		srv.Build, srv.SdcppDir = &b, cfg.SdcppDir
 		fmt.Printf("engine build: %s (%s)\n", b.Name, cfg.Server)
 		if !sdcpp.Installed(cfg.SdcppDir, b) {

@@ -6,7 +6,7 @@
 A simple browser interface on top of [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (sdcpp).
 Everything runs on your PC; your prompts and pictures are never sent anywhere.
 
-> **BETA (0.3.1-beta).** It works on the PCs we have, but not yet on every PC. If something goes wrong, press
+> **BETA (0.4.0-beta).** It works on the PCs we have, but not yet on every PC. If something goes wrong, press
 > **Report a problem** under the Start button: it opens a GitHub issue with your PC and settings filled in.
 >
 > FrugalSDCPP is not an official part of stable-diffusion.cpp. Problems with FrugalSDCPP belong
@@ -22,10 +22,13 @@ Everything runs on your PC; your prompts and pictures are never sent anywhere.
 
 <p><img src="docs/edit.jpg" width="640" alt="The same street at night and by day"></p>
 
-**A video from words** (LTX-2.3 int4 on an RTX 5060 8 GB). This is a part of it, small and silent;
-[the whole one](https://huggingface.co/spaces/FrugalSDCPP/README/resolve/main/video-fox-15s.mp4) is 15 seconds, 1280×704, with sound:
+**One picture of a fisherman, animated by four video models** (LTX-2.3, LTX 2.5, Wan 2.2 14B and Wan 2.2 5B on an RTX 5060 8 GB; the captions
+show the format, the size and the time). This is a part of it, small and silent;
+[the whole one](https://huggingface.co/spaces/FrugalSDCPP/README/resolve/main/video-four-models.mp4) is 17.5 seconds, with the sound that both LTX models made:
 
-![A red fox walks through a snowy forest](docs/video.webp)
+![A fisherman in a harbour speaks to the camera, four video models one after another](docs/video.webp)
+
+**How to use it, with pictures, in 9 languages:** [the wiki](https://github.com/Rogala/FrugalSDCPP/wiki). The same help is in the program.
 
 Ready int8 and int4 models, **all made straight from the original full bf16 weights**, and the times on all our PCs: [huggingface.co/FrugalSDCPP](https://huggingface.co/FrugalSDCPP).
 
@@ -33,8 +36,9 @@ Ready int8 and int4 models, **all made straight from the original full bf16 weig
 
 - **Six modes:** Create, IMG2IMG, Inpaint, Outpaint, ControlNet and Edit (change a picture by a sentence). You see only
   those that the picked model has.
-- **Videos with sound** (LTX-2.3): from words, from a first picture, or between a first and a last one. For a graphics card
-  with 8 GB and a PC with about 32 GB of memory.
+- **Videos with sound** (LTX 2.5 and LTX-2.3): from words, from a first picture, or between a first and a last one. A person in the
+  picture can speak your words. For a graphics card with 8 GB and a PC with 32 GB of memory or more. Without sound: Wan 2.2 14B
+  (clean details, slow, tested with 64 GB) and the light Wan 2.2 5B.
 - **Upscale:** a finished picture or your own photo 2 or 4 times larger, with ESRGAN, MoSR, SeedVR2 or RelayVSR, and a before / after view.
   Three small upscalers come with the program: `RealESRGAN_x4plus` (photos), `RealESRGAN_x4plus_anime_6B` (drawings) and `4xNomos2_hq_mosr` (clean photos).
   Videos too (RelayVSR, ×1.5 or ×2, up to 1920 pixels): choose a part, get an MP4 with its sound. FFmpeg is found on the PC or downloaded when you agree.
@@ -47,6 +51,8 @@ Ready int8 and int4 models, **all made straight from the original full bf16 weig
   int4: about half or a quarter of the size and of the memory, with almost the same picture.
 - **Weights:** safetensors in FP8, FP16, BF16, INT8 and INT4 for models, LoRAs, text encoders, ControlNet and VAE; `.pth` only for ESRGAN nets
   in `models/upscale_models`.
+- **Faster steps on RTX 40 and 50:** SageAttention 2++ is on by itself. On an RTX 5060 a step of a Wan 2.2 14B video took 16.7 s instead
+  of 31.7, a step of a picture is 8 to 27 % shorter. Other kinds of attention are in **Settings → Attention**.
 - An honest time estimate for your PC before you press Start; it learns from your own pictures.
 - **Gallery:** all your pictures, by year, month and day; any of them gives its settings back.
 - **260+ styles by [Pixaroma](https://www.youtube.com/@pixaroma)** on the Styles tab, used with the author's permission. Thank you!
@@ -67,7 +73,7 @@ Ready int8 and int4 models, **all made straight from the original full bf16 weig
    `sdcpp/vulkan/`.
 
    **NVIDIA card (GTX 9xx and newer) on Windows: press *Download* first.** The card "FrugalSDCPP needs its engine for this PC"
-   is at the top of the page at the first start. It downloads our CUDA build of stable-diffusion.cpp once (935 MB), checks
+   is at the top of the page at the first start. It downloads our CUDA build of stable-diffusion.cpp once (952 MB), checks
    it against its SHA-256 and starts it by itself; until then no pictures are made. If you do not want the download, choose
    **Settings → Backend → Vulkan**: that engine is already here, only slower.
 4. **The model.** Put a model, its text encoder and its VAE into the `models/…` folders and pick the model at the top
@@ -122,7 +128,7 @@ cd FrugalSDCPP
 
 It opens the interface in your browser (or open http://127.0.0.1:7650/ yourself); press Ctrl+C in the terminal to
 stop it. Everything else is as on Windows. NVIDIA and AMD cards run through Vulkan, included in the archive. For an NVIDIA card (GTX 9xx and newer) the
-program also offers to download our CUDA build, which is faster (979 MB, 1.4 GB unpacked; a picture took 109 s instead
+program also offers to download our CUDA build, which is faster (995 MB, 1.4 GB unpacked; a picture took 109 s instead
 of 153 s on a GT 1030); it goes on working while it downloads. NVIDIA needs its own driver (`nvidia-smi`
 must list the card; with nouveau the processor is used), AMD needs `mesa-vulkan-drivers`; both need `libvulkan1`.
 
@@ -168,19 +174,42 @@ Any model stable-diffusion.cpp can read may work. These we tested ourselves:
 | Anima Turbo, Anima Aesthetic | anime and illustrations | **non-commercial** |
 | FLUX.2 klein 4B | editing | Apache-2.0 |
 | FLUX 3 klein | editing, newer and slower | see its page |
-| Mage-Flow Edit Turbo | editing, fast | MIT |
+| FLUX.2 klein 9B, FLUX.2 dev | pictures and editing; dev is the heaviest | **non-commercial** |
+| Qwen-Image-Edit 2511 | editing with several pictures | Apache-2.0 |
+| Boogu Image Turbo, Edit Turbo | photos; editing, fast | Apache-2.0 |
 | FLUX.1 Kontext dev | editing, best at big changes (at 1024), slow | **non-commercial** (FLUX.1 [dev]) |
 | Ideogram 4.6 dev | posters and text in pictures | **non-commercial** (commercial use under US$1M revenue) |
 | Krea 2 Turbo | photos and styles | Krea 2 Community License |
 | Qwen-Image 2.1 Turbo | fast pictures and editing | **non-commercial** (Qwen Research License) |
+| LTX 2.5 Distilled | videos with sound, the best we have | LTX-2.x Community License |
 | LTX-2.3 Distilled | videos with sound | LTX-2 Community License |
+| Wan 2.2 14B | videos without sound, slow, clean details | Apache-2.0 |
+| Wan 2.2 5B | videos without sound, for PCs with less memory | Apache-2.0 |
 
 FrugalSDCPP never downloads models by itself: it links to the official pages. `models/README.md` lists every file
 and its page. Read each model's licence there before you use its pictures.
 
 Time per picture on our test PCs (512×512, int4, the Normal speed): Z-Image on an i3-12100 alone about 2 min; on a
-GT 1030 2 GB Mage-Flow 23 s, Anima 55 s, FLUX.2 klein 68 s; on an RTX 5060 8 GB Z-Image 3 s, Anima 1 s, and a
+GT 1030 2 GB Anima 55 s, FLUX.2 klein 68 s; on an RTX 5060 8 GB Z-Image 3 s, Anima 1 s, and a
 new 1024×1024 picture 4–18 s, depending on the model.
+
+### Describing a video with sound
+
+LTX 2.5 and LTX-2.3 make the sound from the same description as the picture, so say what is heard, not only what is seen. What helped in our tests:
+
+- **Name the sounds one after another**: first a whistle, then the wheels. When everything sounds at once, you get a steady noise.
+- **Say what comes closer and what goes away**: the sound grows and fades with the picture.
+- **Put speech in quotation marks** and say who speaks: *says clearly: "Good morning, everyone."*
+
+"A long freight train passes… the steel wheels clatter… the locomotive blows its horn" gave a rumble that covered the
+wheels and the horn. With the same model and seed this one came out almost clean:
+
+> A small steam train with two passenger cars slowly arrives at a quiet country station on a sunny morning. First one
+> clear whistle in the distance, then slow separate puffs of steam and soft clicks of the wheels, getting closer. The
+> train stops and it becomes quiet.
+
+If you do not like the sound, try another seed too. Five seconds at 960×544 take about 75 s on an RTX 5060 8 GB (int4, the
+model already loaded).
 
 ## What is in this folder
 
@@ -191,7 +220,7 @@ new 1024×1024 picture 4–18 s, depending on the model.
 | `config.json` | settings: the engine, the model folders, the output folder; the program makes it at the first start |
 | `sdcpp/` | stable-diffusion.cpp, the engine that draws: `cpu/` and `vulkan/` come with FrugalSDCPP, `cuda12/` is downloaded |
 | `models/` | your model files, one folder per kind (see `models/README.md`) |
-| `outputs/` | your pictures, one folder per day: `outputs/2026-12-19/00001-create-42.png`; **Gallery** in the program shows them, to everyone who can open it |
+| `outputs/` | your pictures, one folder per day: `outputs/2026-12-19/00001-z_image_turbo_int8-1024x1024-seed42.png`; **Gallery** in the program shows them, to everyone who can open it |
 | `previous/` | the files of the version before the last update, only after an update by the button |
 | `logs/` | the engine's log, for when something goes wrong |
 | `src/` | the source code (you do not need it to use the program); `src/README.md` tells how to build it |

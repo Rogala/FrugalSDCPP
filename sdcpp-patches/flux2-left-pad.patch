@@ -1,0 +1,18 @@
+diff --git a/src/conditioning/llm_conditioner.cpp b/src/conditioning/llm_conditioner.cpp
+index 356f1be..17ca400 100644
+--- a/src/conditioning/llm_conditioner.cpp
++++ b/src/conditioning/llm_conditioner.cpp
+@@ -570,9 +570,10 @@ struct LLMEmbedder : public Conditioner {
+         if (zero_pad_len > 0) {
+             auto pad_shape    = new_hidden_states.shape();
+             pad_shape[1]      = zero_pad_len;
+-            new_hidden_states = sd::ops::concat(new_hidden_states,
+-                                                sd::Tensor<float>::zeros(std::move(pad_shape)),
+-                                                1);
++            auto padding      = sd::Tensor<float>::zeros(std::move(pad_shape));
++            // FLUX.2 dev was trained with left padded prompts, and the DiT numbers the text tokens by index.
++            new_hidden_states = version == VERSION_FLUX2 ? sd::ops::concat(padding, new_hidden_states, 1)
++                                                         : sd::ops::concat(new_hidden_states, padding, 1);
+         }
+ 
+         if (output_mask != nullptr) {

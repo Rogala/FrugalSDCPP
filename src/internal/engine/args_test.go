@@ -43,6 +43,7 @@ func TestExtraFiles(t *testing.T) {
 	}
 	put("diffusion_models/m.safetensors", 1)
 	put("diffusion_models/u.safetensors", 1)
+	put("diffusion_models/wan/high.safetensors", 1)
 	put("vae/a.safetensors", 1)
 	put("latent_upscale_models/ltx-2/x2-1.1.safetensors", 1)
 	put("text_encoders/te.safetensors", 1)
@@ -56,12 +57,12 @@ func TestExtraFiles(t *testing.T) {
 		t.Fatalf("tokenizers: %+v", toks)
 	}
 	c, err := cfg.WithFiles(Files{Diffusion: "m.safetensors", LLM: "te.safetensors", TAE: "none", Bare: true,
-		Extra: Extra{Tokenizer: "lens/any.json", Connectors: "c.safetensors", Uncond: "u.safetensors", AudioVAE: "a.safetensors", VideoUpscaler: "ltx-2/x2-1.1.safetensors"}}, "")
+		Extra: Extra{Tokenizer: "lens/any.json", Connectors: "c.safetensors", Uncond: "u.safetensors", HighNoise: "wan/high.safetensors", AudioVAE: "a.safetensors", VideoUpscaler: "ltx-2/x2-1.1.safetensors"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := (&Engine{cfg: c}).args(1)
-	for flag, file := range map[string]string{"--tokenizer": "any.json", "--embeddings-connectors": "c.safetensors", "--uncond-diffusion-model": "u.safetensors", "--audio-vae": "a.safetensors", "--hires-upscalers-dir": "ltx-2"} {
+	for flag, file := range map[string]string{"--tokenizer": "any.json", "--embeddings-connectors": "c.safetensors", "--uncond-diffusion-model": "u.safetensors", "--high-noise-diffusion-model": "high.safetensors", "--audio-vae": "a.safetensors", "--hires-upscalers-dir": "ltx-2"} {
 		if i := slices.Index(a, flag); i < 0 || filepath.Base(a[i+1]) != file {
 			t.Errorf("%s %s is not in %v", flag, file, a)
 		}

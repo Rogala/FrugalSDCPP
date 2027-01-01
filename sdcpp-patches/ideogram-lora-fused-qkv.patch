@@ -1,0 +1,37 @@
+--- a/src/model/adapter/lora.hpp
++++ b/src/model/adapter/lora.hpp
+@@ -1,6 +1,7 @@
+ #ifndef __SD_MODEL_ADAPTER_LORA_HPP__
+ #define __SD_MODEL_ADAPTER_LORA_HPP__
+ 
++#include <array>
+ #include <cmath>
+ #include <mutex>
+ #include "core/ggml_extend.h"
+@@ -257,6 +258,26 @@
+                     }
+                     break;
+                 }
++            }
++            if (starts_with(old_name, "lora.model.diffusion_model.layers.")) {
++                // Diffusers LoRAs for Ideogram 4 keep q, k and v apart; the model may have them fused.
++                static const std::vector<std::array<std::string, 3>> fused_attention = {
++                    {".attention.to_q.weight.", ".attention.qkv.weight", "."},
++                    {".attention.to_k.weight.", ".attention.qkv.weight", ".1."},
++                    {".attention.to_v.weight.", ".attention.qkv.weight", ".2."},
++                    {".attention.to_out.0.weight.", ".attention.o.weight", "."},
++                };
++                for (const auto& [suffix, fused, separator] : fused_attention) {
++                    size_t pos = old_name.find(suffix);
++                    if (pos == std::string::npos) {
++                        continue;
++                    }
++                    std::string fused_name = old_name.substr(5, pos - 5) + fused;
++                    if (model_tensor_names.find(fused_name) != model_tensor_names.end()) {
++                        new_name = "lora." + fused_name + separator + old_name.substr(pos + suffix.size());
++                    }
++                    break;
++                }
+             }
+             new_lora_tensors[new_name] = tensor;
+         }

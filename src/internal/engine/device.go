@@ -3,6 +3,7 @@ package engine
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -146,6 +147,28 @@ func refused(path string, offset int64) bool {
 		return false
 	}
 	return strings.Contains(readLogFrom(path, max(offset, fi.Size()-64<<10)), "GGML_ASSERT(")
+}
+
+var loraApplied = regexp.MustCompile(`\((\d+) / \d+\) LoRA tensors have been applied, lora_file_path = (.+?)(?: --- \S+)?\r?\n`)
+
+// unusedLoRAs names the LoRA files that changed nothing in the last picture of the log. sd-server refuses a LoRA without one
+// layer of the model, but when a name is the same by chance (Krea 2 on Z-Image: 0 of 526) it draws as if there were none.
+func unusedLoRAs(log string) []string {
+	if i := strings.LastIndex(log, "sampling started: "); i >= 0 {
+		log = log[i:]
+	}
+	used, out := map[string]bool{}, []string{}
+	all := loraApplied.FindAllStringSubmatch(log, -1)
+	for _, m := range all { // a LoRA may have parts for the model and for the text encoder
+		used[m[2]] = used[m[2]] || m[1] != "0"
+	}
+	for _, m := range all {
+		if !used[m[2]] {
+			used[m[2]] = true // once
+			out = append(out, filepath.Base(m[2]))
+		}
+	}
+	return out
 }
 
 // readLogFrom returns the log written since offset (at most 1 MB: the device lines come first).

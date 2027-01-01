@@ -42,6 +42,9 @@ type Config struct {
 	PreviewVAE     bool     `json:"preview_vae"`     // live preview decoded by the full VAE (a model with no TAE and a cheap VAE)
 	Threads        int      `json:"threads"`         // -t; 0: all logical processors
 	VAETiling      bool     `json:"vae_tiling"`      // only for GPUs with 2 GB or less: on a CPU it doubles the decode time
+	TextEncoderOn  string   `json:"text_encoder_on"` // "cpu", "gpu" or "auto": the text encoder on the processor of a PC with a graphics card
+	VAEOn          string   `json:"vae_on"`          // the same for the VAE
+	Attention      string   `json:"attention"`       // how the model computes attention: "auto", "flash" or one of Attentions
 	ExtraArgs      []string `json:"extra_args"`      // more sd-server flags, e.g. ["--offload-to-cpu"]
 	LogFile        string   `json:"log_file"`        // sd-server output; default logs/sd-server.log next to config.json
 	OutputDir      string   `json:"output_dir"`      // finished pictures; default outputs/ next to config.json
@@ -50,13 +53,18 @@ type Config struct {
 	// ExtraDirs are more models folders to search, e.g. ["D:/ComfyUI/models"].
 	ExtraDirs []string `json:"extra_model_dirs"`
 
-	Dirs      Dirs   `json:"-"` // where files are looked up; fixed at the start, as the paths above change with each switch
-	Build     string `json:"-"` // "auto" or a build name when sd_server is not a path; the caller sets Server
-	Bare      bool   `json:"-"` // Files.Bare and ModelArgs, set with a switch of the files
-	ModelArgs string `json:"-"`
-	Extra     Extra  `json:"-"` // full paths of Files.Extra
-	Offload   bool   `json:"-"` // --offload-to-cpu, set for cards with little memory
-	TextOnCPU bool   `json:"-"` // --backend te=cpu, set for hardware.GPU.Small: its driver crashes on the int8 text encoder
+	Dirs          Dirs   `json:"-"` // where files are looked up; fixed at the start, as the paths above change with each switch
+	Build         string `json:"-"` // "auto" or a build name when sd_server is not a path; the caller sets Server
+	Bare          bool   `json:"-"` // Files.Bare and ModelArgs, set with a switch of the files
+	ModelArgs     string `json:"-"`
+	AutoAttention string `json:"-"` // Files.AutoAttention
+	Extra         Extra  `json:"-"` // full paths of Files.Extra
+	Offload       bool   `json:"-"` // --offload-to-cpu, set for cards with little memory
+	TextOnCPU     bool   `json:"-"` // --backend te=cpu, set for hardware.GPU.Small: its driver crashes on the int8 text encoder
+	// Attentions are the faster kernels that this card and build may have (sdcpp.Attentions).
+	Attentions []string `json:"-"`
+	// RAMGB is the memory of the PC when a graphics card computes, 0 on the processor: see maxRAM.
+	RAMGB float64 `json:"-"`
 }
 
 // IsBuildName tells whether sd_server names a build instead of a file.
@@ -257,9 +265,10 @@ type State struct {
 	Restarts int    `json:"restarts"`
 	Preview  string `json:"preview"` // preview mode the jobs ask for: "tae", "vae" or "proj"
 	Tiling   bool   `json:"vae_tiling"`
-	Control  bool   `json:"controlnet"` // a ControlNet file is configured
-	Files    Files  `json:"files"`      // the files sd-server runs with now
-	Device   Device `json:"device"`     // what sd-server computes on; known once it is ready
+	VAEOnCPU bool   `json:"vae_on_cpu,omitempty"` // chosen in Settings
+	Control  bool   `json:"controlnet"`           // a ControlNet file is configured
+	Files    Files  `json:"files"`                // the files sd-server runs with now
+	Device   Device `json:"device"`               // what sd-server computes on; known once it is ready
 }
 
 // Extra are the files only a few models need besides the usual ones.
@@ -268,6 +277,7 @@ type Extra struct {
 	Connectors string `json:"connectors,omitempty"` // --embeddings-connectors (LLaDA)
 	Uncond     string `json:"uncond,omitempty"`     // --uncond-diffusion-model: the second model that CFG uses (Ideogram 4)
 	AudioVAE   string `json:"audio_vae,omitempty"`  // --audio-vae: the sound of a video (LTX-2.3)
+	HighNoise  string `json:"high_noise,omitempty"` // --high-noise-diffusion-model: the half that begins a video (Wan 2.2 14B)
 	// VideoUpscaler doubles a video before its last steps (LTX-2.3): --hires-upscalers-dir is its folder, a job names the file.
 	VideoUpscaler string `json:"video_upscaler,omitempty"`
 }
@@ -286,6 +296,8 @@ type Files struct {
 	Bare bool `json:"bare,omitempty"`
 	// ModelArgs is --model-args, for the few models that need it to load right.
 	ModelArgs string `json:"model_args,omitempty"`
+	// AutoAttention is what "auto" means for this model where SageAttention 2++ does nothing (Ideogram 4.6).
+	AutoAttention string `json:"auto_attention,omitempty"`
 	Extra
 	// TAE for the live preview: a file in the VAE folder, "none" for a model whose latents it cannot read
 	// (taef1 is for FLUX.1 latents; FLUX.2 has others), "vae" for a preview decoded by the full VAE (Mage-Flow:
@@ -322,7 +334,7 @@ func Start(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, base: "http://127.0.0.1:" + strconv.Itoa(port), port: port, baseTAE: cfg.TAE}
-	e.state = State{Status: "starting", Tiling: cfg.VAETiling}
+	e.state = State{Status: "starting", Tiling: cfg.VAETiling, VAEOnCPU: cfg.VAEOn == "cpu"}
 	e.setFiles()
 	if err := e.launch(port); err != nil {
 		return nil, err
@@ -344,7 +356,7 @@ func (e *Engine) State() State {
 func (e *Engine) setFiles() {
 	c := e.cfg
 	te := func(p string) string { return c.Dirs.Name("text_encoders", p) }
-	f := Files{Diffusion: c.Dirs.Name("diffusion_models", c.DiffusionModel), LLM: te(c.LLM), VAE: c.Dirs.Name("vae", c.VAE), TAEDecode: c.TAEDecode, Bare: c.Bare, ModelArgs: c.ModelArgs}
+	f := Files{Diffusion: c.Dirs.Name("diffusion_models", c.DiffusionModel), LLM: te(c.LLM), VAE: c.Dirs.Name("vae", c.VAE), TAEDecode: c.TAEDecode, Bare: c.Bare, ModelArgs: c.ModelArgs, AutoAttention: c.AutoAttention}
 	if c.DiffusionModel == "" {
 		f.Diffusion = ""
 	}
@@ -371,6 +383,9 @@ func (e *Engine) setFiles() {
 	}
 	if c.Extra.Uncond != "" {
 		f.Uncond = c.Dirs.Name("diffusion_models", c.Extra.Uncond)
+	}
+	if c.Extra.HighNoise != "" {
+		f.HighNoise = c.Dirs.Name("diffusion_models", c.Extra.HighNoise)
 	}
 	if c.Extra.AudioVAE != "" {
 		f.AudioVAE = c.Dirs.Name("vae", c.Extra.AudioVAE)
@@ -404,7 +419,7 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 	}
 	var err error
 	if f.Diffusion == "" && f.Bare { // no image model: the engine only enlarges pictures (Upscale)
-		c.DiffusionModel, c.LLM, c.T5XXL, c.ClipL, c.VAE, c.TAE, c.ControlNet, c.ModelArgs = "", "", "", "", "", "", "", ""
+		c.DiffusionModel, c.LLM, c.T5XXL, c.ClipL, c.VAE, c.TAE, c.ControlNet, c.ModelArgs, c.AutoAttention = "", "", "", "", "", "", "", "", ""
 		c.Bare, c.TAEDecode, c.PreviewVAE, c.Extra = true, false, false, Extra{}
 		return c, nil
 	}
@@ -448,7 +463,7 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 			return c, err
 		}
 	}
-	c.Bare, c.ModelArgs, c.Extra = f.Bare, f.ModelArgs, Extra{}
+	c.Bare, c.ModelArgs, c.AutoAttention, c.Extra = f.Bare, f.ModelArgs, f.AutoAttention, Extra{}
 	if f.Tokenizer != "" {
 		if c.Extra.Tokenizer, err = pick("text_encoders", f.Tokenizer, "tokenizer"); err != nil {
 			return c, err
@@ -461,6 +476,11 @@ func (c Config) WithFiles(f Files, baseTAE string) (Config, error) {
 	}
 	if f.Uncond != "" {
 		if c.Extra.Uncond, err = pick("diffusion_models", f.Uncond, "unconditional model"); err != nil {
+			return c, err
+		}
+	}
+	if f.HighNoise != "" {
+		if c.Extra.HighNoise, err = pick("diffusion_models", f.HighNoise, "high noise model"); err != nil {
 			return c, err
 		}
 	}
@@ -502,7 +522,7 @@ func (e *Engine) Switch(f Files) (bool, error) {
 	}
 	old := e.cfg
 	if c.DiffusionModel == old.DiffusionModel && c.LLM == old.LLM && c.T5XXL == old.T5XXL && c.ClipL == old.ClipL && c.VAE == old.VAE && c.TAE == old.TAE && c.TAEDecode == old.TAEDecode &&
-		c.ControlNet == old.ControlNet && c.ModelArgs == old.ModelArgs && c.Extra == old.Extra {
+		c.ControlNet == old.ControlNet && c.ModelArgs == old.ModelArgs && c.AutoAttention == old.AutoAttention && c.Extra == old.Extra {
 		// The preview mode is asked per job: no restart for it.
 		e.cfg.PreviewVAE = c.PreviewVAE
 		e.setFiles()
@@ -528,6 +548,105 @@ func (e *Engine) SetThreads(n int) (bool, error) {
 		return false, nil
 	}
 	c.Threads = n
+	return true, e.relaunch(c)
+}
+
+// maxRAM is how many GB of weights sd-server may keep in RAM, 0: no limit. Without one it keeps every part of the last jobs:
+// Wan 2.2 14B took 61.5 GB. With 28 it took 29.8 GB, the same pixels, 214 to 278 s a video, steps 10-20% longer (home, RTX 5060,
+// 2027-01-01). A part larger than the limit could not be loaded, so then there is none, as before.
+func (c Config) maxRAM() int {
+	limit := int(c.RAMGB * 0.75) // the rest is for the system, the page and the engine's own buffers
+	for _, f := range []string{c.DiffusionModel, c.Extra.HighNoise, c.Extra.Uncond, c.LLM, c.T5XXL} {
+		if st, err := os.Stat(f); f != "" && err == nil && float64(st.Size())/(1<<30)+1 > float64(limit) {
+			return 0
+		}
+	}
+	return limit
+}
+
+// onCPU is the value of --backend for the parts that leave the graphics card, "" for none.
+func (c Config) onCPU() string {
+	var on []string
+	if c.TextEncoderOn == "cpu" || c.TextOnCPU && c.TextEncoderOn != "gpu" {
+		on = append(on, "te=cpu")
+	}
+	if c.VAEOn == "cpu" {
+		on = append(on, "vae=cpu")
+	}
+	return strings.Join(on, ",")
+}
+
+// attention is the value of --attn-type, "" to leave the choice to sd-server, which takes flash attention. By itself only
+// SageAttention 2++ is used: a Wan 2.2 14B int8 step takes 16.6 s against 31.7, with nearly the same frames, and pictures are
+// 9-18 % faster (home, RTX 5060, 2026-12-30). The others are there for people to try. A kernel that a card cannot run stops
+// the loading of the model, so with cards picked by hand nothing is chosen by itself.
+func (c Config) attention() string {
+	for _, own := range []string{"--backend", "--attn-type", "--flash-attn", "--sage-attn", "--fa", "--diffusion-fa"} {
+		if slices.Contains(c.ExtraArgs, own) {
+			return ""
+		}
+	}
+	on := c.AttentionOn()
+	switch {
+	case on == "flash":
+		return ""
+	case on != "auto":
+		return "diffusion=" + on
+	case slices.Contains(c.Attentions, "sage2++") && os.Getenv("CUDA_VISIBLE_DEVICES") == "":
+		if slices.Contains(c.Attentions, c.AutoAttention) {
+			return "diffusion=" + c.AutoAttention
+		}
+		return "diffusion=sage2++"
+	}
+	return ""
+}
+
+// AttentionOn is the choice in force: auto too when config.json names a kernel that this card or build does not have.
+func (c Config) AttentionOn() string {
+	if c.Attention == "flash" || slices.Contains(c.Attentions, c.Attention) {
+		return c.Attention
+	}
+	return "auto"
+}
+
+// Places are the settings of config.json that tell where and how a part of the model is computed, and their values.
+var Places = map[string][]string{"text_encoder_on": {"auto", "gpu", "cpu"}, "vae_on": {"auto", "gpu", "cpu"},
+	"attention": {"auto", "flash", "sage2++", "sage1", "sage", "int8", "spark"}}
+
+// SavePlace writes one of Places in config.json and leaves the rest of the file as the person wrote it.
+func SavePlace(path, name, on string) error {
+	return saveValue(path, name, `"[^"]*"`, strconv.Quote(on))
+}
+
+// SetPlace puts one of Places into the settings.
+func (c *Config) SetPlace(name, on string) {
+	switch name {
+	case "vae_on":
+		c.VAEOn = on
+	case "attention":
+		c.Attention = on
+	default:
+		c.TextEncoderOn = on
+	}
+}
+
+// SetPlace restarts sd-server with one of Places changed; false: it works that way already.
+func (e *Engine) SetPlace(name, on string) (bool, error) {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		return false, errors.New("the engine is stopping")
+	}
+	c := e.cfg
+	c.SetPlace(name, on)
+	if c.onCPU() == e.cfg.onCPU() && c.attention() == e.cfg.attention() {
+		e.cfg = c
+		e.mu.Unlock()
+		return false, nil
+	}
+	e.state.VAEOnCPU = c.VAEOn == "cpu"
 	return true, e.relaunch(c)
 }
 
@@ -558,7 +677,8 @@ func (e *Engine) SetExtraDirs(extra []string, dirs Dirs) (bool, error) {
 // TilingFixed reports whether the VAE must decode in parts: a small card on Vulkan. The whole VAE there takes longer than
 // Windows lets a graphics driver work without an answer, and the driver is reset (GT 1030: 2 of 3 decodes at 512x512;
 // home, 2026-12-22).
-func (s State) TilingFixed() bool { return s.Tiling && s.Device.Backend == "Vulkan" }
+// On the processor nothing waits for the driver.
+func (s State) TilingFixed() bool { return s.Tiling && s.Device.Backend == "Vulkan" && !s.VAEOnCPU }
 
 // RecoverLost is called after a failed job. When the graphics driver was reset, sd-server keeps answering but every
 // later job fails at once (home, 2026-12-22), so it is restarted; the result tells whether it was. The same when the
@@ -576,12 +696,37 @@ func (e *Engine) RecoverLost() (bool, error) {
 	return true, e.relaunch(e.cfg)
 }
 
+// Restart ends sd-server in the middle of its work and starts it again: a step of a video that does not fit into the card's
+// memory can take minutes, and sd-server itself stops only between steps (home, LTX 2.5, 2027-01-01).
+func (e *Engine) Restart() error {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.mu.Lock()
+	if e.stopping || e.cmd == nil {
+		e.mu.Unlock()
+		return nil
+	}
+	return e.relaunch(e.cfg)
+}
+
 // OutOfVRAM is asked after a failed job: did it fail because the graphics card's memory was too small?
 func (e *Engine) OutOfVRAM() bool {
 	e.mu.Lock()
 	path, at, gpu := e.cfg.LogFile, e.logAt, e.state.Device.Backend != "CPU"
 	e.mu.Unlock()
 	return gpu && outOfVRAM(path, at, 4<<10) && !deviceLost(path, at)
+}
+
+// UnusedLoRAs is asked after a finished job: the LoRA files that changed nothing in it, being made for another model.
+func (e *Engine) UnusedLoRAs() []string {
+	e.mu.Lock()
+	path, at := e.cfg.LogFile, e.logAt
+	e.mu.Unlock()
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return unusedLoRAs(readLogFrom(path, max(at, fi.Size()-256<<10)))
 }
 
 // Crashes tells how many times sd-server has exited on its own, and whether the last time the card's memory ran out:
@@ -665,7 +810,7 @@ func (e *Engine) args(port int) []string {
 	if c.ModelArgs != "" {
 		a = append(a, "--model-args", c.ModelArgs)
 	}
-	for _, x := range [][2]string{{"--tokenizer", c.Extra.Tokenizer}, {"--embeddings-connectors", c.Extra.Connectors}, {"--uncond-diffusion-model", c.Extra.Uncond}, {"--audio-vae", c.Extra.AudioVAE}} {
+	for _, x := range [][2]string{{"--tokenizer", c.Extra.Tokenizer}, {"--embeddings-connectors", c.Extra.Connectors}, {"--uncond-diffusion-model", c.Extra.Uncond}, {"--high-noise-diffusion-model", c.Extra.HighNoise}, {"--audio-vae", c.Extra.AudioVAE}} {
 		if x[1] != "" {
 			a = append(a, x[0], x[1])
 		}
@@ -698,7 +843,13 @@ func (e *Engine) args(port int) []string {
 		} else {
 			a = append(a, "--lora-model-dir", c.LoraDir)
 		}
-		a = append(a, "--lora-apply-mode", "forward")
+		// The turbo LoRAs of Wan 2.2 14B have 1.2 GB for each half: counted at every step they do not fit 8 GB next to the model,
+		// 57 s a step against 30 with the LoRA merged into int8 (home, RTX 5060, 2026-12-30).
+		mode := "forward"
+		if c.Extra.HighNoise != "" {
+			mode = "auto"
+		}
+		a = append(a, "--lora-apply-mode", mode)
 	}
 	// The scripts of Upscale may read files only in these folders.
 	for _, kind := range readDirs {
@@ -719,8 +870,14 @@ func (e *Engine) args(port int) []string {
 	if c.Offload && !slices.Contains(c.ExtraArgs, "--offload-to-cpu") {
 		a = append(a, "--offload-to-cpu")
 	}
-	if c.TextOnCPU && !slices.Contains(c.ExtraArgs, "--backend") {
-		a = append(a, "--backend", "te=cpu")
+	if gb := c.maxRAM(); gb > 0 && !slices.Contains(c.ExtraArgs, "--max-ram") {
+		a = append(a, "--max-ram", strconv.Itoa(gb))
+	}
+	if on := c.onCPU(); on != "" && !slices.Contains(c.ExtraArgs, "--backend") {
+		a = append(a, "--backend", on)
+	}
+	if at := c.attention(); at != "" {
+		a = append(a, "--attn-type", at)
 	}
 	return append(a, c.ExtraArgs...)
 }

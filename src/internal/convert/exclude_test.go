@@ -3,6 +3,8 @@ package convert
 import (
 	"regexp"
 	"testing"
+
+	st "frugalsdcpp/internal/safetensors"
 )
 
 // The patterns see the name of a layer, without ".weight": T5's token table is "shared", and in int4 the engine cannot
@@ -48,6 +50,29 @@ func TestInt8OnlyQwenImage(t *testing.T) {
 	} {
 		if got := int8Only.MatchString(name); got != want {
 			t.Errorf("%s: int8 only %v, want %v", name, got, want)
+		}
+	}
+}
+
+// The picture's attention stays in int8 only where the blocks have img_mod: Qwen-Image Edit 2511, not Qwen-Image 2.1.
+func TestStaysInt8QwenImageAttention(t *testing.T) {
+	old := &st.File{ByName: map[string]*st.Tensor{"transformer_blocks.3.img_mod.1.weight": {}}}
+	v21 := &st.File{ByName: map[string]*st.Tensor{"transformer_blocks.3.img_mlp.out.weight": {}}}
+	for _, c := range []struct {
+		f    *st.File
+		name string
+		want bool
+	}{
+		{old, "transformer_blocks.3.attn.to_q", true},
+		{old, "transformer_blocks.3.attn.to_out.0", true},
+		{old, "transformer_blocks.3.attn.add_q_proj", false},
+		{old, "transformer_blocks.3.img_mlp.net.2", false},
+		{old, "transformer_blocks.3.img_mod.1", true},
+		{v21, "transformer_blocks.3.attn.to_q", false},
+		{v21, "transformer_blocks.3.attn1.to_q", false},
+	} {
+		if got := staysInt8(c.f, c.name); got != c.want {
+			t.Errorf("%s: stays int8 %v, want %v", c.name, got, c.want)
 		}
 	}
 }

@@ -307,10 +307,12 @@ const MOCK = {
   ],
   // Every sampler and scheduler sd.cpp takes (src/core/option_types.cpp); every model starts with euler + simple
   // (user, 2026-12-12). Not every pair suits every model: "karras" leaves a dot pattern on Z-Image Turbo (home, T4).
+  // "dpm++2m_sde" and "dpm++2m_sde_bt" are left out: sd.cpp adds their noise as for SD 1.5, not as for flow models, which ours are;
+  // on Wan 2.2 the colours burn out (home, 2026-12-30).
   // "llada_image" is left out: it is for LLaDA, a text-diffusion model, not for pictures.
   samplers: ["euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m", "dpm++2mv2", "ipndm", "ipndm_v", "lcm",
     "ddim_trailing", "tcd", "res_multistep", "res_2s", "er_sde", "euler_cfg_pp", "euler_a_cfg_pp", "euler_ge",
-    "dpm++2m_sde", "dpm++2m_sde_bt", "lms"],
+    "lms"],
   schedulers: ["discrete", "karras", "exponential", "ays", "gits", "sgm_uniform", "simple", "smoothstep", "kl_optimal",
     "lcm", "bong_tangent", "ltx2", "logit_normal", "flux2", "flux", "beta"],
 };
@@ -370,7 +372,7 @@ const stylesOn = () => STYLE_MODES.includes(S().mode);
 const PERSIST = [
   "theme", "bigger", "dock", "lang", "helpLang", "backend", "weights", "vaeTilingBy", "livePreview", "hwKey", "pcTest", "updateLater",
   "mode", "sub", "prompt", "model", "speed", "ratio", "portrait", "side", "custom", "count", "seed", "seedMode", "negative",
-  "styles", "loras", "fastFile", "steps", "cfg", "sampler", "scheduler", "img2img", "inpaint", "outpaint", "quant", "te", "clip", "vae", "tae", "taeDecode", "cnModel", "extraPick", "kinds", "loaderOpen", "setFor", "upFile", "upScale", "vidFile", "vidScale", "vidSpeed", "vidFPS", "soundAs", "upSpeed", "clipLen", "clipVAE", "clipSound", "clipHires", "shapes",
+  "styles", "loras", "fastFile", "steps", "cfg", "sampler", "scheduler", "img2img", "inpaint", "outpaint", "quant", "te", "clip", "vae", "tae", "taeDecode", "cnModel", "extraPick", "halfPick", "pairs", "pairsOf", "halfSteps", "kinds", "loaderOpen", "setFor", "upFile", "upScale", "vidFile", "vidScale", "vidSpeed", "vidFPS", "soundAs", "upSpeed", "clipSec", "clipVAE", "clipSound", "clipHires", "shapes",
 ];
 // Shared with the dock window: everything except where the dock is (that belongs to each window);
 // images are shared but not saved.
@@ -454,7 +456,7 @@ function defaults() {
   const m = MOCK.models.find((x) => x.generic);
   return {
     theme: "dark", bigger: 0, dock: "right", lang: browserLang(), helpLang: "", hw: null, hwKey: "", offerLater: false, update: {}, updateLater: "", updateLooking: false, pcTest: {}, note: null, infoOpen: false, live: null, driver: "", outputDir: "", version: "", sdcpp: null, sdcppBuild: null, quantFiles: null,
-    threads: 0, weights: "",
+    threads: 0, text_encoder_on: "auto", vae_on: "auto", attention: "auto", attentions: [], weights: "",
     // Without tiling, GPUs with 2 GB or less run out of memory in the VAE (home: OOM at 768x512, Vulkan device lost).
     vaeTiling: !!MOCK.hardware.gpu && MOCK.hardware.vramGB <= 2, vaeTilingBy: {}, vaeTilingFixed: false, livePreview: true,
     extraDirs: [],
@@ -475,7 +477,8 @@ function defaults() {
     },
     job: { log: [] },
     upFile: "", upVae: "", upSpeed: {}, upScale: 2, comparePos: 50, compared: false,
-    clipLen: 2, clipVAE: {}, clipSound: true, clipHires: 2, // Video: how long, in seconds
+    halfPick: {}, pairsOf: {}, pairs: [{ id: 1, files: ["", ""], w: [1, 0.5], on: true }], halfSteps: [3, 5], // a model in two files, see HALVES
+    clipSec: 0, clipVAE: {}, clipSound: true, clipHires: 2, // Video: how long, in seconds; 0: as the model starts
     shapes: {}, // the size, the shape and the count of pictures while a video model is picked, and the other way round
     browse: null, // the open file browser: the listing of one folder (GET /api/quant/browse)
     // not saved
@@ -491,7 +494,7 @@ function defaults() {
     engine: { status: "off", error: "", control: false, files: {} }, // from /api/status; "ready" generates for real
     learnTick: 0, // bumped when a speed was learned (learnStep)
     scanTick: 0, // bumped when the model folders were scanned: the catalog's "have" flags changed
-    running: false, progress: 0, progressText: "", mapBusy: false, hasResult: false, picTotal: 0, picDays: {}, pics: null, settingsOpen: false, helpOpen: false, helpAt: "start", getParts: [], picker: { kind: "", i: 0, dirs: {} }, maskEditor: false, showMask: true,
+    running: false, progress: 0, progressText: "", stopNow: false, mapBusy: false, hasResult: false, picTotal: 0, picDays: {}, pics: null, settingsOpen: false, helpOpen: false, helpAt: "start", getParts: [], picker: { kind: "", i: 0, dirs: {} }, maskEditor: false, showMask: true,
     dockOnly: new URLSearchParams(location.search).has("dock"),
   };
 }
@@ -592,14 +595,18 @@ document.addEventListener("alpine:init", () => {
   // throw away the mode and the settings of the person. "setFor" is the model whose settings are in the row now.
   // A new model brings its settings; a mode of the same model may change some of them (rules: overrides).
   let over = null;
+  let noFast = false; // "Fast" was on before a mode that has none
   Alpine.effect(() => {
     if (!s.rulesOn || s.mode === "quant" || s.mode === "upscale") return;
     const m = model(), now = ((m.rule || {}).overrides || {})[s.mode] || {};
     if (s.setFor !== m.id) {
       const was = MOCK.models.find((x) => x.id === s.setFor), other = makesVideo(was) !== makesVideo(m);
       s.setFor = m.id;
+      noFast = false;
       over = now;
+      keepPairs(was); // before setSpeed(), which puts the new model's strengths into the pairs
       setSpeed(startSpeed(m));
+      takePairs(m);
       if (other) setTimeout(() => swapShape(m)); // after this flush: the size buttons are drawn once per flush
       else {
         if (!sides().includes(s.side)) s.side = sides().filter((x) => x <= s.side).pop() || sides()[0];
@@ -609,9 +616,18 @@ document.addEventListener("alpine:init", () => {
       return;
     }
     if (over === null || JSON.stringify(over) === JSON.stringify(now)) return void (over = over || now);
-    const all = settingsOf(m, m.speeds.find((x) => x.id === s.speed) || startSpeed(m)), was = over;
+    // A mode without "Fast" (ControlNet of Z-Image Turbo) goes at the normal speed; the next mode gets "Fast" back.
+    let sp = m.speeds.find((x) => x.id === s.speed);
+    const quick = m.speeds.find((x) => x.id === "fast");
+    if (!sp) noFast = true;
+    else if (noFast && quick) noFast = false, sp = sp.id === "normal" ? quick : sp;
+    sp = sp || startSpeed(m);
+    const all = settingsOf(m, sp), was = over;
     over = now;
-    for (const k of Object.keys(all)) if (k in was || k in now) s[k] = all[k];
+    setTimeout(() => { // after this flush: Alpine does not draw a row twice in one, the marks of the speed stayed old
+      s.speed = sp.id;
+      for (const k of Object.keys(all)) if (k in was || k in now) s[k] = all[k];
+    });
   });
   // The tab of a mode this model does not have is gone: go on in what the model is made for.
   Alpine.effect(() => {
@@ -725,6 +741,7 @@ const pickedSize = () => S().custom || presetSize();
 function setCustom(key, v) {
   const cur = pickedSize(), m = model().size;
   const other = key === "w" ? "h" : "w", area = m.maxSide * m.maxSide, a = alignNow();
+  if (makesVideo()) return void (S().custom = { [key]: Math.min(CLIP_SIDE_MAX, snap(Number(v) || cur[key])), [other]: cur[other] }); // clipSizeRisk() warns
   const side = Math.min(m.long || 2 * m.maxSide, snap(Number(v) || cur[key]));
   // The side just typed stays, the other one gives way when the picture would be larger than the model draws.
   S().custom = { [key]: side, [other]: Math.max(a, Math.min(cur[other], Math.floor(area / side / a) * a)) };
@@ -744,9 +761,12 @@ const usesRatio = () => S().mode === "create" || S().mode === "video" || S().mod
 const INPUT_SIDE = 1024;
 const scalesInput = () => S().mode === "img2img" || S().mode === "edit";
 const inputSides = () => sides().filter((x) => x <= INPUT_SIDE);
+const enlarges = () => (((model().rule || {}).side || {}).enlarge || []).includes(S().mode);
 function inputSizeAt(side) {
   const { inputW: w, inputH: h } = S(), r = Math.sqrt(w * h);
-  const k = Math.max(Math.min(1, side / r), (model().size.floor || 0) / r); // a smaller picture is enlarged to the size the model needs
+  // A smaller picture is enlarged to the size the model needs; to the chosen one where a small picture gets only small changes
+  // (Kontext at 512 leaves the night when a day is asked, at 1024 it does not; user, 2026-12-29).
+  const k = Math.max(enlarges() ? side / r : Math.min(1, side / r), (model().size.floor || 0) / r);
   return engineSize(w * k, h * k);
 }
 const sizeAt = (side) => (usesRatio() ? presetSize(undefined, side) : inputSizeAt(side));
@@ -804,7 +824,7 @@ function applyHardware(st) {
   // config.json and the card's memory decide until the person ticks it, for each device on its own.
   const own = (s.vaeTilingBy || {})[hw.key];
   s.vaeTilingFixed = !!st.vae_tiling_fixed; // a small card on Vulkan: the server tiles whatever is asked
-  s.vaeTiling = s.vaeTilingFixed || (own === undefined ? !!st.vae_tiling : own);
+  s.vaeTiling = s.vaeTilingFixed || (own === undefined ? !!st.vae_tiling && !st.vae_on_cpu : own);
   // The generation is known for sure only once the engine runs: then the defaults are set again, except what the
   // person has changed meanwhile.
   // hwKey is kept in the browser ("cuda-gt1030|old"; without "|" from an older version), hwDefaults is not.
@@ -842,6 +862,7 @@ function reportURL() {
     `PC check: ${pcResult() && pcResult().speed ? JSON.stringify(pcResult().speed) : "not done"}`,
     `Engine: ${e.status || "?"}${e.error ? ` (${e.error.split(/[A-Z]:\\/)[0].trim()})` : ""}`,
     `Build: ${buildText(true) || "?"}${s.sdcppBuild && s.sdcppBuild.patches ? ` (patches ${s.sdcppBuild.patches})` : ""}`,
+    `Attention: ${s.attention}`,
     `Model: ${m.name} · ${fileName(ditPart())} · ${fileName(tePart())} · ${fileName(vaePart())}`,
     `Mode: ${s.mode}, ${w}x${h}, ${s.steps} steps, ${s.sampler} / ${s.scheduler}`,
     `Measured here: ${learned != null ? `${learned} s/step at 512x512` : "no picture yet"}`,
@@ -890,7 +911,9 @@ function applyRules() {
       cfg: r.cfg ?? 1, guidance: r.guidance || 0, sampler: r.sampler || "euler", scheduler: r.scheduler || "simple", defaultSpeed: "normal",
       size: { align: Math.max(8, r.align || 16), maxSide: side.max || 1024, long: side.long || 0, floor: side.floor || 0, list: side.list }, dit: {},
     }), "speeds", { enumerable: true, get() { // "Fast" is a speed LoRA when the folder has one for this model
-      const l = fastLora(this), quick = l ? { id: "fast", label: "Fast", steps: l.steps, lora: l } : fast;
+      const l = fastLora(this), here = (((r.overrides || {})[S().mode]) || {}).steps || {};
+      // A mode may need all the steps: the ControlNets of Z-Image Turbo are made for 8, with 4 the picture is grainy.
+      const quick = l ? { id: "fast", label: "Fast", steps: l.steps, lora: l } : here.min >= best ? null : fast;
       return quick ? [quick, normal] : [normal];
     } });
   }).concat(plain);
@@ -898,10 +921,13 @@ function applyRules() {
 // Speed LoRAs (rules: fast_lora) make a picture in 4-10 steps. The file is known by its weights, whatever its name (user,
 // 2026-12-25). Of several, the one the person picked in the list, else the one with the fewest steps.
 const speedLora = (f, m) => (f && f.print && ((m.rule || {}).fast_lora || []).find((l) => l.prints.includes(f.print))) || null;
+// Distilled guidance: a speed LoRA may need another value than its model (FLUX.2 dev: 4, with the Turbo LoRA 2.5, as its author says).
+const guidanceNow = () => ((speedNow() || {}).lora || {}).guidance || model().guidance || 0;
 function fastLora(m) {
   const all = inFolder("loras").map((f) => { const l = speedLora(f, m); return l && Object.assign({ file: f.file }, l); }).filter(Boolean);
   return all.find((l) => l.file === S().fastFile) || all.sort((a, b) => a.steps - b.steps)[0] || null;
 }
+const LORA_NOTE = "often needs a trigger word from its author's page";
 // The row of the speed LoRA follows the speed: "Fast" puts it in, another speed takes it out. Written after this flush, like
 // every change of this list (see addLora).
 function syncFast() {
@@ -990,12 +1016,59 @@ const ditPart = (m = model()) => m.dit[weightsOf(m)] || NO_PART;
 const UNREADABLE = new Set();
 const needsConvert = (p) => !!p && !!p.have && UNREADABLE.has(fileName(p));
 // The mark after a file in a picker: missing ✗, to be converted first ⚠.
-const fileMark = (p) => (!p || !p.have ? " ✗" : needsConvert(p) ? " ⚠" : "");
-const partOK = (p) => !!p && !!p.have && !needsConvert(p);
+const fileMark = (p) => (!p || !p.have || p.broken ? " ✗" : needsConvert(p) ? " ⚠" : "");
+const partOK = (p) => !!p && !!p.have && !p.broken && !needsConvert(p);
+// A picked file nobody can read: a download that stopped half-way, most often. The engine would only say that it ended.
+const BROKEN = "This file is damaged or was not downloaded to the end, download it again";
+const brokenPart = () => [...bundle().map((b) => b.part), ...extraParts().map((x) => x.part), S().mode === "controlnet" ? cnPart() : null].find((p) => p && p.have && p.broken);
 // The text encoder and the VAE of a known model are put in by its rule: the file in the folder that fits, whatever its name
 // (user, 2026-12-25). The person's own choice, kept for each model, wins unless it is known to belong to another model.
-const partsKey = () => stemOf(ditPart().file);
+const partsKey = () => (halves() ? plainHalf(stemOf(ditPart().file)) : stemOf(ditPart().file));
 const rule = () => model().rule || null;
+
+// ---- HALVES: a model in two files that work one after the other (Wan 2.2 14B: high noise begins the video, low noise finishes
+// it). Its LoRAs come in pairs too, each half has its own strength and its own steps (user, 2026-12-30). The names tell the
+// halves apart, nothing inside the files does: "high" or HN, "low" or LN.
+const halves = (m = model()) => (m.rule || {}).halves || null;
+const HALF = [/high[ _-]?noise|(?<![a-z])(?:high|hn)(?![a-z])/gi, /low[ _-]?noise|(?<![a-z])(?:low|ln)(?![a-z])/gi];
+const HALF_NAME = ["Beginning", "Finish"], HALF_NOTE = ["high noise", "low noise"];
+const halfOf = (f) => HALF.findIndex((r) => baseName(f).search(r) >= 0);
+const plainHalf = (f) => HALF.reduce((s, r) => s.replace(r, "#"), String(f || "")).toLowerCase();
+// The other half: the same name in the same folder with the other word.
+const otherHalf = (list, f) => list.find((x) => halfOf(x.file) === 1 - halfOf(f) && halfOf(f) >= 0 && plainHalf(x.file) === plainHalf(f));
+const halfFiles = () => Object.values(model().dit).filter(partOK);
+function halfPart(i) {
+  const d = ditPart(), own = ((S().halfPick || {})[partsKey()] || {})[i], find = halfFiles().find((f) => f.file === own);
+  if (!d.have || find) return find || NO_PART;
+  return halfOf(d.file) === i ? d : (halfOf(d.file) < 0 ? i === 0 && d : otherHalf(halfFiles(), d.file)) || NO_PART;
+}
+// The first list brings both halves; the second one changes only the finish.
+const setFinish = (it) => { const k = partsKey(), all = S().halfPick || {}; S().halfPick = Object.assign({}, all, { [k]: { 1: it.file } }); };
+const setHalfSteps = (i, v) => {
+  const s = S(), n = Math.min(MAX_STEPS, Math.max(1, Math.round(Number(v)) || halves().steps[i]));
+  s.halfSteps = s.halfSteps.map((x, k) => (k === i ? n : x));
+  s.steps = s.halfSteps[0] + s.halfSteps[1];
+};
+const newPair = (w = [1, 1]) => ({ id: Date.now() + uid++, files: ["", ""], w: [...w], on: true });
+// The pairs belong to the model: those of Wan 2.2 14B from text spoil the one from a picture (home, 2027-01-01).
+const copyOf = (x) => JSON.parse(JSON.stringify(x));
+const keepPairs = (m) => { if (m && halves(m)) S().pairsOf = Object.assign({}, S().pairsOf, { [m.id]: copyOf(S().pairs) }); };
+const takePairs = (m) => { if (halves(m)) S().pairs = copyOf((S().pairsOf || {})[m.id] || [newPair(halves(m).lora)]); };
+const addPair = () => { if (S().pairs.length < 3) S().pairs.push(newPair()); };
+function dropPair(i) {
+  S().pairs.splice(i, 1);
+  if (!S().pairs.length) S().pairs.push(newPair(halves() ? halves().lora : [1, 1]));
+}
+// A LoRA for one half brings the one for the other half, unless the person has put another one there.
+function pickPair(it, at) {
+  const p = S().pairs[at >> 1], i = at & 1, list = inFolder("loras"), was = p.files[i], other = p.files[1 - i], mate = otherHalf(list, it.file);
+  const auto = !other || (was && (otherHalf(list, was) || {}).file === other);
+  p.files = p.files.map((f, k) => (k === i ? it.file : auto ? (mate ? mate.file : "") : f));
+  p.on = true;
+}
+const livePairs = () => S().pairs.filter((p) => p.on && p.files.some(Boolean));
+const pairLoras = () => livePairs().flatMap((p) => p.files.map((f, i) => f && { path: f, multiplier: Number(p.w[i]), is_high_noise: i === 0 }).filter(Boolean));
+const HALF_MISSING = "This model is two files, one begins the video and the other finishes it: the second one is not chosen.";
 // A renamed file whose layers fit several models and whose name says nothing: the person tells which it is, once.
 const unsureKinds = () => ruleUnsure("models", ditPart());
 function setKind(id) {
@@ -1093,7 +1166,7 @@ function cnPart() {
   if (self.length) return cnSelf(c);
   return Object.assign({ types: cnTypes(cnKnown().flatMap((r) => r.types)) }, NO_PART);
 }
-const cnSelf = (c) => Object.assign(EDIT_CONTROL(c.cnBuiltIn.length ? c.cnBuiltIn : c.cnEdit), { control: c.cnBuiltIn.length > 0 });
+const cnSelf = (c) => Object.assign(EDIT_CONTROL(c.cnBuiltIn.length ? c.cnBuiltIn : c.cnEdit), { control: c.cnBuiltIn.length > 0, long: c.cnLong });
 // The ControlNets there are for this model, in the folder or not: "Where to get" names them.
 const cnKnown = () => (rule() ? RULES.controlnets.filter((r) => r.engine !== false && r.models.includes(rule().id)) : []);
 // One control type may live in its own file (Anima: a file a type): a click on the type takes the file that has it.
@@ -1132,7 +1205,7 @@ function setExtra(slot, file) {
 const extraPart = (slot) => (extraParts().find((x) => x.rule.slot === slot) || {}).part || NO_PART;
 const extraFile = (slot) => { const x = extraParts().find((p) => p.rule.slot === slot); return x ? x.part.file : ""; };
 function bundle() {
-  const b = [{ role: "Model", part: ditPart() }];
+  const b = halves() ? [{ role: "Model", part: halfPart(0) }, { role: "Model, finish", part: halfPart(1) }] : [{ role: "Model", part: ditPart() }];
   if (usesPart("te")) b.push({ role: "Text encoder", part: tePart() });
   // Of a model nobody described we do not know whether it has a CLIP-L next to its T5: it may stay empty.
   if (clipPart() && (clipPart().have || rule())) b.push({ role: "CLIP-L", part: clipPart() });
@@ -1141,7 +1214,7 @@ function bundle() {
   return b;
 }
 // What is missing, by its real name: "Text encoder Qwen3 4B".
-const partNames = (role) => ({ "Text encoder": wanted("te"), "CLIP-L": wanted("clip"), "VAE": wanted("vae") }[role] || [])
+const partNames = (role) => (halves() && role.startsWith("Model") ? [rule()] : { "Text encoder": wanted("te"), "CLIP-L": wanted("clip"), "VAE": wanted("vae") }[role] || [])
   .map((id) => ruleById(role === "VAE" ? "vaes" : "encoders", id)).filter(Boolean).concat(extraParts().filter((x) => x.role === role).map((x) => x.rule));
 const getSources = (role) => (role === "Upscaler" ? UPSCALERS.filter((x) => !onVideo() || x.id === "relayvsr") : role === "ControlNet" ? cnKnown() : role === "Tiny VAE" ? [clipTiny()].filter(Boolean) : role === "Video upscaler" ? hiresScales().filter((x) => !hiresPart(x).have).map((x) => ruleById("extras", hiresRule().upscalers[x])) : partNames(role)).filter((x) => x.page);
 const missing = () => bundle().filter((b) => !b.part.have).map((b) => b.role);
@@ -1157,9 +1230,10 @@ function downloadMissing() {
   S().getParts = none.map((b) => ({ role: b.role }));
 }
 // Offered to a person who has no model yet: those with our own profile, a fast one for pictures with text and those for videos.
-const firstModels = () => (void S().scanTick, MOCK.models).filter((x) => !x.generic && (!x.untimed || ["qwen-image-21-turbo", "ltx-2.3-distilled", "wan22-ti2v-5b"].includes(x.id)));
+const firstModels = () => (void S().scanTick, MOCK.models).filter((x) => !x.generic && x.id !== "mage-flow-edit-turbo" && // works, but the user does not recommend it (2026-12-24)
+  (!x.untimed || ["qwen-image-21-turbo", "ltx-2.5-distilled", "ltx-2.3-distilled", "wan22-ti2v-5b", "wan22-t2v-14b", "wan22-i2v-14b", "flux2-klein-9b", "flux2-dev", "qwen-image-edit-2511", "boogu-image-turbo", "boogu-image-edit-turbo"].includes(x.id)));
 // Which of them suit this PC, and in which format; from its memory and speed, never from a card's name. The rule "needs_gb":
-// int8, int4: GB of all the files in that format (the model alone: "dit8"); weak: a 512 picture took 3 minutes or less on our
+// int8, int4: GB of all the files in that format (the model alone: "dit8", 0: it was tried from RAM); weak: a 512 picture took 3 minutes or less on our
 // two weak PCs; vram: the smallest card it was tried on.
 function adviceFor(m, hw = HW()) {
   const n = (m.rule || {}).needs_gb;
@@ -1174,12 +1248,12 @@ const advised = () => firstModels().filter((m) => adviceFor(m) && !spare(m));
 const alsoTested = () => firstModels().filter((m) => !adviceFor(m) && !(m.rule && m.rule.fallback_of));
 const bundleOK = () => missing().length === 0;
 function loaderSummary() {
-  const on = liveLoras().length;
+  const on = halves() ? livePairs().length : liveLoras().length;
   return `${[ditPart(), tePart(), vaePart()].map((p) => baseName(p.file) || "—").join(" · ")}` + (on ? ` · LoRA ×${on}` : "");
 }
 const gbText = (p) => (p && p.gb ? `${p.gb.toFixed(2)} GB` : "");
 // Sub-folders of the models folder, the same names ComfyUI uses.
-const ROLE_DIR = { "Model": "diffusion_models", "Text encoder": "text_encoders", "CLIP-L": "text_encoders", "VAE": "vae", "ControlNet": "controlnet",
+const ROLE_DIR = { "Model": "diffusion_models", "Model, finish": "diffusion_models", "Text encoder": "text_encoders", "CLIP-L": "text_encoders", "VAE": "vae", "ControlNet": "controlnet",
   "Tokenizer": "text_encoders", "Connectors": "text_encoders", "Unconditional model": "diffusion_models", "Audio VAE": "vae", "Tiny VAE": "vae", "Video upscaler": "latent_upscale_models", "Upscaler": ["upscale_models", "diffusion_models", "vae"] };
 async function recheckFiles() {
   if (!S().engine.server) {
@@ -1217,7 +1291,8 @@ async function scanModels() {
   const info = new Map((described || []).map((f) => [`${f.kind}/${f.name}`, f]));
   const read = (kind) => (found[kind] || []).map((f) => {
     const d = info.get(`${kind}/${f.name}`) || {};
-    return { file: f.name, have: true, gb: f.size_gb || 0, arch: d.arch, sign: d.sign || "", shapes: d.shapes, mark: d.mark, upscale: d.upscale || "", format: d.format || "", print: d.print || f.print || "" };
+    return { file: f.name, have: true, gb: f.size_gb || 0, arch: d.arch, sign: d.sign || "", shapes: d.shapes, mark: d.mark, upscale: d.upscale || "", format: d.format || "", print: d.print || f.print || "",
+      broken: d.format === "unreadable" && /\.safetensors$/i.test(f.name) };
   });
   for (const kind of Object.keys(FOLDER)) FOLDER[kind] = read(kind);
   FOLDER.upscale_models.push(...read("diffusion_models").filter((f) => f.upscale && f.upscale !== "relayvsr_raw"));
@@ -1253,18 +1328,22 @@ async function scanModels() {
 const modelFiles = () => (void S().scanTick, MOCK.models.flatMap((m) => Object.values(m.dit).map((d) => Object.assign({ model: m }, d))));
 const pickItems = (folder) => (folder === "diffusion_models" ? modelFiles() : inFolder(folder));
 // The files a row offers: those of another model are left out, those nobody described stay (a remade encoder may fit).
-const offered = (kind) => pickItems(PICK[kind].folder).filter((f) => (kind === "up" ? !onVideo() || forVideo(f) : kind === "upvae" ? upVAEFits(f) : kind === "vae" && f.upscale ? false : RULE_KIND[kind] ? partFits(kind, f) !== false : kind === "cn" ? cnFits(f) : EXTRA_ROLE[kind] ? extraParts().some((x) => x.rule.slot === kind && extraFits(x.rule, f)) : kind === "hires" ? !!scaleOf(f) : true));
+// Of a model in two files the second list has only what can finish this very model: nothing of the start, no other model.
+const offered = (kind, i = 0) => pickItems(PICK[kind].folder).filter((f) => (kind === "finish" ? !!model().dit[f.file] && halfOf(f.file) !== 0 : kind === "pair" ? halfOf(f.file) !== 1 - (i & 1) : kind === "up" ? !onVideo() || forVideo(f) : kind === "upvae" ? upVAEFits(f) : kind === "vae" && f.upscale ? false : RULE_KIND[kind] ? partFits(kind, f) !== false : kind === "cn" ? cnFits(f) : EXTRA_ROLE[kind] ? extraParts().some((x) => x.rule.slot === kind && extraFits(x.rule, f)) : kind === "hires" ? !!scaleOf(f) : true));
 function pickModel(it) {
   const s = S(), other = stemOf(it.file) !== stemOf(s.weights || it.file);
   s.model = it.model.id;
   s.weights = it.file;
+  if (halves()) s.halfPick = Object.assign({}, s.halfPick, { [partsKey()]: undefined }); // its own other half comes with it
   // A LoRA is made for one model: another model starts with them off, the person ticks what fits.
   // The speed LoRA stays with the speed: another file of the same model needs it just as much (home, 2026-12-25).
   if (other) for (const l of s.loras) if (!l.auto) l.on = false;
 }
 const setPart = (field) => (it) => { S()[field] = Object.assign({}, S()[field], { [partsKey()]: it ? it.file : "" }); };
 const PICK = {
-  dit: { folder: "diffusion_models", cur: () => ditPart(), set: pickModel },
+  dit: { folder: "diffusion_models", cur: () => (halves() ? halfPart(0) : ditPart()), set: pickModel },
+  finish: { folder: "diffusion_models", cur: () => (halves() ? halfPart(1) : NO_PART), set: setFinish },
+  pair: { folder: "loras", cur: (i) => loraInfo(((S().pairs[i >> 1] || {}).files || [])[i & 1]), set: pickPair },
   te: { folder: "text_encoders", cur: () => tePart(), set: setPart("te") },
   clip: { folder: "text_encoders", cur: () => clipPart(), set: setPart("clip"), none: () => "none" },
   vae: { folder: "vae", cur: () => vaePart(), set: setPart("vae") },
@@ -1282,17 +1361,17 @@ function pickText(kind, i = 0) {
   const f = curFile(kind, i), p = PICK[kind];
   if (kind === "cn" && cnPart().builtin) return t(cnPart().label);
   if (kind === "up" && upFile().plain) return t("No model");
-  if (f) return baseName(f) + (needsConvert(PICK[kind].cur(i)) ? " ⚠" : "");
+  if (f) return baseName(f) + (partOK(PICK[kind].cur(i)) ? "" : fileMark(PICK[kind].cur(i)));
   if (scanning()) return t("Reading the model folders…");
   if (kind === "hires" && offered(kind).length) return t("No model");
-  return offered(kind).length ? t("Choose a file…") : `${t("No files in the folder")} ${kind === "up" && onVideo() ? "diffusion_models" : p.dir || p.folder}`;
+  return offered(kind, i).length ? t("Choose a file…") : `${t("No files in the folder")} ${kind === "up" && onVideo() ? "diffusion_models" : p.dir || p.folder}`;
 }
 // What is worth knowing about a file, under the mouse.
 function pickTitle(it) {
   if (!it) return "";
   const m = it.model;
   return [fileName(it), m && !m.generic && `${t("Settings of")} ${m.name}${m.role ? ` — ${t(m.role)}` : ""}`,
-    needsConvert(it) && t("Convert this file first: the engine cannot read NVFP4 layers or a model in several parts.")].filter(Boolean).join("\n");
+    it.broken && t(BROKEN), needsConvert(it) && t("Convert this file first: the engine cannot read NVFP4 layers or a model in several parts.")].filter(Boolean).join("\n");
 }
 let pickerClosed = { at: 0, el: null }, pickerEl = null;
 function openPicker(el, kind, i = 0) {
@@ -1316,7 +1395,7 @@ function pickerToggled(e) {
 function pickerRows() {
   const { kind, i, dirs } = S().picker;
   if (!kind) return [];
-  const items = offered(kind), cur = curFile(kind, i), rows = [];
+  const items = offered(kind, i), cur = curFile(kind, i), rows = [];
   const order = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
   const walk = (prefix, depth) => {
     const inside = items.filter((x) => fileName(x).startsWith(prefix)), rest = (x) => fileName(x).slice(prefix.length);
@@ -1350,7 +1429,7 @@ function pickerKey(e) {
 
 // Memory of a picture: the sum of the files it uses (user, 2026-12-25). Checked on 40 pictures of 4 PCs: the real peak was 2.6 GB
 // under it to 1.8 GB over it, so 2 GB more must be free for the system.
-const ramFiles = () => ditPart().gb + restGB() + controlGB() + (jobLoras().length ? model().ramLoraGB || 0.3 : 0);
+const ramFiles = () => (halves() ? halfPart(0).gb + halfPart(1).gb : ditPart().gb) + restGB() + controlGB() + (jobLoras().length ? model().ramLoraGB || 0.3 : 0);
 // Above about 1 megapixel the VAE's work buffer is larger than all the files (6.7 GB at 1024x1024, office, measured).
 function ramDecode() {
   if (S().vaeTiling || !usesPart("vae") || S().mode === "video") return 0;
@@ -1367,7 +1446,14 @@ function fit() {
 }
 
 // A speed preset sets the whole sampling row; editing that row afterwards un-highlights the preset.
-function setSpeed(sp) { Object.assign(S(), { speed: sp.id }, settingsOf(model(), sp)); syncFast(); }
+function setSpeed(sp) {
+  Object.assign(S(), { speed: sp.id }, settingsOf(model(), sp));
+  if (halves()) { // a model for pictures wants other steps and strengths than the one for text
+    S().halfSteps = [...halves().steps];
+    S().pairs[0].w = [...halves().lora];
+  }
+  syncFast();
+}
 // CFG, sampler, scheduler and steps of the model, with what the rules change for the current mode.
 function settingsOf(m, sp) {
   const o = ((m.rule || {}).overrides || {})[S().mode] || {}, st = o.steps || {}, l = sp.lora;
@@ -1413,9 +1499,11 @@ const EDIT_NOTE = "Write what to change, for example: make it a sunny day; repla
 const MASK_NOTE = "Paint over the part to redraw. The prompt describes what should appear there.";
 const FRAME_NOTE = "The dashed frame is the original picture; new areas are drawn around it.";
 const INPUT_SIZE_NOTE = "The result keeps the aspect ratio of the input picture. A larger picture is first made smaller to the size chosen under it, a smaller one keeps its size.";
+const ENLARGE_NOTE = "The result keeps the aspect ratio of the input picture, which is first made larger or smaller to the size chosen under it.";
+const inputNote = () => t(enlarges() ? ENLARGE_NOTE : INPUT_SIZE_NOTE);
 function sizeNote() {
   const { w, h } = outputSize();
-  if (scalesInput()) return t(INPUT_SIZE_NOTE);
+  if (scalesInput()) return inputNote();
   const base = S().mode === "outpaint" ? t("Size: input image plus the extension.") : t("Size follows the input image.");
   return S().input ? `${base} ${w}×${h}` : base;
 }
@@ -1479,8 +1567,8 @@ function estimateParts(o = {}) {
   const more = S().mode === "edit" ? further : refPics;
   mult *= 1 + ((slow.edit || 2) - 1) * refPics;
   if (liveLoras().length) mult *= slow.lora;
-  // A weight this hardware has no number for takes the CPU's (rough), never NaN.
-  let perStep = (learned ?? (row[wc] ?? (hw === "cpu" ? null : row.int8) ?? (m.secPerStep512.cpu || {})[wc] ?? row.int8) * guess) * mult;
+  // A weight this hardware has no number for takes the CPU's (rough), or any number there is (Krea 2 has only int4), never NaN.
+  let perStep = (learned ?? (row[wc] ?? (hw === "cpu" ? null : row.int8) ?? (m.secPerStep512.cpu || {})[wc] ?? row.int8 ?? Object.values(row)[0]) * guess) * mult;
   const sec = (table, fallback) => (table || {})[hw] ?? fallback;
   const vae = vaeCost(), decode512 = sec(vae.decode512, vae.decode512.cpu);
   // The built-in preview costs nothing that can be measured; one by a file or by the VAE is a rough guess, so on the
@@ -1642,7 +1730,7 @@ async function pcTest() {
   if (!list.length) list.push(weightsOf(m));
   const speed = {}, raw = {};
   let toProcessor = false, next = 0;
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   s.running = true;
   s.progress = 0;
   unsay();
@@ -1676,6 +1764,7 @@ async function pcTest() {
           if (["completed", "failed", "cancelled"].includes(job.status)) break;
         }
         currentJob = "";
+        if (run.now) await afterStop();
         if (run.stop || run.skip) return;
         const seen = !a ? 0 : (b.step > a.step ? b.at : job.status === "cancelled" ? job.elapsed : a.at) - a.at; // seconds between the first and the last reading
         if (steps !== PC_TEST_STEPS || late || job.status === "failed" || seen >= 1) break;
@@ -1839,7 +1928,7 @@ const netFiles = () => NET_FILES.filter((f) => mapNote() && f.type === curContro
 const madeMaps = new Map();
 function controlMap(img, w, h, type, ready = isMap(img, type), cn = cnPart()) {
   if (ready) return forPaper(plainCopy(img, w, h), type, cn);
-  if (!NET_MAPS[type]) return forPaper(lightMap(img, w, h, type), type, cn);
+  if (!NET_MAPS[type]) return forPaper(lightMap(img, w, h, type, cn.long), type, cn);
   if (!netsHave[type]) return plainCopy(img, w, h);
   const key = `${type}|${w}x${h}|${plainCopy(img, 64, 64).toDataURL()}`;
   if (!madeMaps.has(key)) {
@@ -1862,9 +1951,9 @@ function negative(c) {
   return c;
 }
 const pixels = (img) => plainCopy(img, 128, 128).getContext("2d").getImageData(0, 0, 128, 128).data;
-function lightMap(img, w, h, type) {
+function lightMap(img, w, h, type, long) {
   if (type === "canny") return edges(img, w, h);
-  if (MAPS[type]) return makeMap(type, img, w, h);
+  if (MAPS[type]) return makeMap(type, img, w, h, long);
   return plainCopy(img, w, h, type);
 }
 // Whether the picture is such a map already is guessed from its colours; the tick in the tab says it and the person can change it.
@@ -1942,12 +2031,11 @@ function toDataURL(img, maxSide = INPUT_SIDE) {
 }
 
 function readFile(file, cb, side) {
-  if (!file || !file.type.startsWith("image/")) return;
+  if (!file) return;
+  const bad = () => say("bad", `${file.name}: ${t("This file is not a picture that can be opened.")}`);
+  if (!file.type.startsWith("image/")) return bad();
   const url = URL.createObjectURL(file);
-  loadImage(url).then((img) => {
-    cb(toDataURL(img, side));
-    URL.revokeObjectURL(url);
-  });
+  loadImage(url).then((img) => cb(toDataURL(img, side)), bad).finally(() => URL.revokeObjectURL(url));
 }
 function pickFile(cb, side) {
   const inp = document.createElement("input");
@@ -2333,11 +2421,21 @@ function maskEditorKey(e) {
 
 // ====================================================================== generation
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const run = { skip: false, stop: false };
+const run = { skip: false, stop: false, now: null, timer: 0 }; // now: the request of stopNow
+function freshRun() {
+  clearTimeout(run.timer);
+  Object.assign(run, { skip: false, stop: false, now: null });
+  S().stopNow = false;
+  document.querySelector(".run-active").style.minWidth = "";
+}
 
 function checkInputs() {
   const s = S();
+  if (halves() && halfPart(0).have !== halfPart(1).have) return HALF_MISSING;
   if (s.mode !== "quant" && !bundleOK()) return PICK_FIRST;
+  const gone = scanning() ? null : jobLoras().find((l) => !loraInfo(l.path).have); // moved or renamed since it was picked
+  if (gone) return t("This LoRA is no longer in the folder, pick it again: {file}").replace("{file}", gone.path);
+  if (s.mode === "video" && clipRule().first && !s.clipFirst) return "Add the first picture: this model makes a video from it.";
   if (s.mode === "controlnet") {
     if (!cnPart() || !cnPart().have) return "Pick a ControlNet file for this mode.";
     if (!s.controls.some((c) => c.image)) return "Add a control image first.";
@@ -2364,7 +2462,8 @@ async function generate() {
   // An engine that is off because config.json names files that are not there starts with the picked files; any other
   // problem is shown. Nothing is ever simulated (home, 2026-12-19 and 2026-12-25: a fake picture looks like a real one).
   // A picked file the engine cannot read: say so and open the Quantization tab with it, instead of a load error.
-  const bad = [[ditPart(), "diffusion_models"], [tePart(), "text_encoders"], [clipPart(), "text_encoders"], [vaePart(), "vae"]]
+  if (brokenPart()) return say("bad", `${t(BROKEN)}: ${baseName(fileName(brokenPart()))}`);
+  const bad = [...(halves() ? [0, 1].map(halfPart) : [ditPart()]).map((p) => [p, "diffusion_models"]), [tePart(), "text_encoders"], [clipPart(), "text_encoders"], [vaePart(), "vae"]]
     .find(([p]) => needsConvert(p));
   if (s.engine.server && bad) {
     openConvert(bad);
@@ -2400,7 +2499,11 @@ function nextSeed() {
   else if (s.seedMode === "random") s.seed = randomSeed();
 }
 function skipRun() { run.skip = true; cancelJob(); }
+// The engine stops at the end of a step. A step that does not fit into the card's memory takes minutes, so three seconds
+// later the button offers to stop at once, which restarts the engine (home, 2027-01-01).
 function stopRun() {
+  if (S().stopNow) return stopAtOnce();
+  if (run.stop) return;
   run.stop = true;
   if (S().mode === "quant" && S().quantFiles) {
     S().progressText = t("stopping after the current layer…");
@@ -2408,6 +2511,24 @@ function stopRun() {
     return;
   }
   cancelJob();
+  run.timer = setTimeout(() => {
+    if (!S().running) return;
+    const row = document.querySelector(".run-active");
+    row.style.minWidth = `${row.offsetWidth}px`; // one button in the place of two: the prompt beside it does not move
+    S().stopNow = true;
+  }, 3000);
+}
+function stopAtOnce() {
+  const clip = S().mode === "upscale" && !currentJob && upClip();
+  if (run.now || (!clip && !currentJob)) return;
+  S().progressText = t("restarting the engine…");
+  run.now = api("POST", clip ? `/api/video/${clip.id}/cancel?now=1` : `/api/jobs/${currentJob}/cancel?now=1`).catch(() => null);
+}
+// After a job that was stopped at once: wait until the engine is there again.
+async function afterStop() {
+  const r = await run.now;
+  run.now = null;
+  if (r && r.restarted) await engineBack();
 }
 
 // ====================================================================== engine (FrugalSDCPP ui with config.json)
@@ -2435,7 +2556,9 @@ async function inputAt(w, h, from) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
-  c.getContext("2d").drawImage(img, 0, 0, w, h);
+  const g = c.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, 0, 0, w, h);
   return c.toDataURL("image/png");
 }
 
@@ -2632,6 +2755,9 @@ async function watchEngineLoop() {
       if (loading && S().sdcpp && !S().sdcpp.offer) offerDone = true;
       S().live = st.live || null;
       S().threads = st.threads || 0; // 0: all of them
+      for (const [part] of PLACES) S()[part] = st[part] || "auto";
+      S().attention = st.attention || "auto";
+      S().attentions = st.attentions || [];
       S().extraDirs = st.extra_model_dirs || [];
       S().driver = ((((st.hardware || {}).gpus || []).find((g) => g.driver)) || {}).driver || "";
       if (first) {
@@ -2797,6 +2923,8 @@ function infoLines() {
   if (s.mode !== "quant" && s.mode !== "upscale" && !s.dockOnly && !scanning()) {
     if (ditPart().have) { const [tone, text] = fit(); if (tone !== "ok") add(tone, t(text)); }
     if (ditPart().have && model().rule && !model().rule.tested) add("info", t("This model was not tested by us"), t("This model was not tested by us: its settings come from its author's page. It may work differently than expected."));
+    if (s.mode === "video" && ditPart().have && halves() && !livePairs().length && Number(s.cfg) <= 1 && s.halfSteps[0] + s.halfSteps[1] < 20) add("warn", t("No pair of speed LoRAs: this model is set for it, without it things move differently. Add the pair in both halves of the model."));
+    if (s.mode === "video" && ditPart().have) for (const risk of [clipCut(), clipRisk(), clipSizeRisk()]) add("warn", risk);
     for (const n of modelNotes()) add(n.tone, t(n.text));
     if (cardUnused()) add("warn", t("The graphics card is not used"), t("The graphics card is not used: the engine cannot see it and works on the processor. Update the card's driver; in Docker, start with --runtime nvidia --gpus all (NVIDIA)."));
     if (vulkanTooBig()) add("warn", t("This size may fail: choose 768 or smaller"), t("This size often fails on a small graphics card with Vulkan: choose 768 or smaller"));
@@ -2816,7 +2944,7 @@ function modelNotes() {
 // have). Both read "ready to work": which of the two it is changes nothing for them (user, 2026-12-25).
 const engineIdle = () => { const e = S().engine; return e.status === "ready" || (e.status === "off" && e.server && /^files not found/.test(e.error) && !sdcppNeeded()); };
 // The only warning about files that are not picked is this line (user, 2026-12-25), so it is red and says it whenever one is missing.
-const engineColor = () => (!engineIdle() ? S().engine.status : scanning() ? "" : bundleOK() || S().mode === "upscale" ? "ready" : "failed");
+const engineColor = () => (S().mode !== "upscale" && brokenPart() ? "failed" : !engineIdle() ? S().engine.status : scanning() ? "" : bundleOK() || S().mode === "upscale" ? "ready" : "failed");
 // A row is empty, but its folder has a file for it that only needs converting (home, 2026-12-25: FLUX.2 klein 9B with an
 // NVFP4 encoder): the person is told which file, instead of "pick a file".
 function toConvert() {
@@ -2842,6 +2970,7 @@ const noFiles = () => /^files not found/.test(S().engine.error || "");
 function engineText() {
   const e = S().engine;
   if (engineIdle() && S().mode === "upscale") return t(scanning() ? "Reading the model folders…" : "ready to work"); // needs no image model
+  if (S().mode !== "upscale" && !scanning() && brokenPart()) return `${t(BROKEN)}: ${baseName(fileName(brokenPart()))}`;
   const file = engineIdle() && !scanning() && !bundleOK() && toConvert();
   if (file) return `${t("Convert this file to int8 first")}: ${baseName(fileName(file[0]))}`;
   const gone = engineIdle() && !scanning() && extraParts().filter((x) => !x.part.have);
@@ -2862,10 +2991,10 @@ function engineText() {
 // restarts (home, stage 1: 13.7 GB idle on the GT 1030 PC), so the next job of another mode restarts it without.
 function engineFiles() {
   const cn = cnPart(), clip = clipPart();
-  return { diffusion_model: ditPart().file, ...(usesT5() ? { llm: "", t5xxl: tePart().file, clip_l: clip ? clip.file : "" } : { llm: tePart().file }),
+  return { diffusion_model: halves() ? halfPart(1).file : ditPart().file, high_noise: halves() ? halfPart(0).file : "", ...(usesT5() ? { llm: "", t5xxl: tePart().file, clip_l: clip ? clip.file : "" } : { llm: tePart().file }),
     vae: vaePart().file, control_net: S().mode === "controlnet" && cn.have && !cn.builtin ? cn.file : "",
     tae: clipFast() ? tinyPart().file : taeOf() || "none", tae_decode: clipTiny() ? clipFast() : taeDecode(),
-    bare: !usesPart("te") || !usesPart("vae"), model_args: ruleOptions().model_args || "",
+    bare: !usesPart("te") || !usesPart("vae"), model_args: ruleOptions().model_args || "", auto_attention: ruleOptions().attention || "",
     tokenizer: extraFile("tokenizer"), connectors: extraFile("connectors"), uncond: extraFile("uncond"), audio_vae: extraFile("audio_vae"),
     video_upscaler: hiresPart(hiresScale()).file };
 }
@@ -2891,6 +3020,7 @@ function jobOptions() {
   return out;
 }
 const jobLoras = () => {
+  if (halves()) return pairLoras();
   const list = liveLoras().map((l) => ({ path: l.name, multiplier: Number(l.weight) })), own = S().mode === "edit" && editLora();
   return own && !list.some((l) => l.path === own.file) ? list.concat({ path: own.file, multiplier: 1 }) : list;
 };
@@ -2939,6 +3069,22 @@ async function setThreads(input) {
     sayError("", e);
   }
 }
+// Settings → where the text encoder and the VAE are computed, and the attention: kept in config.json, sd-server restarts with it.
+const PLACES = [["text_encoder_on", "Text encoder"], ["vae_on", "VAE"]];
+async function setPlace(part, on) {
+  const s = S();
+  try {
+    const r = await api("POST", "/api/engine/place", { part, on });
+    s[part] = on;
+    if (r.restarted) {
+      s.progressText = t("restarting the engine…");
+      await restartOn(Promise.resolve(r));
+    }
+  } catch (e) {
+    sayError("", e);
+  }
+  s.progressText = "";
+}
 function setTiling(on) {
   const s = S();
   s.vaeTiling = on;
@@ -2972,6 +3118,33 @@ async function restartOn(request) {
 async function engineBack() {
   S().progressText = t("restarting the engine…");
   await restartOn(null);
+}
+// The engine names a file it cannot use as "line 42, column 15: ... '<path>' ...": name the file and say what to do instead.
+function fileFault(e) {
+  const text = (e && e.message) || "", name = (m) => m[1].split(/[\\/]/).pop();
+  const lora = /LoRA '(.+)' has no matching model weights/.exec(text), part = /cannot load component from '([^']+)'/.exec(text);
+  if (lora) return { short: `${t("This LoRA is for another model")}: ${name(lora)}`, message: `${name(lora)}: ${t("this LoRA is made for another model. Pick one made for this model, or turn it off.")}` };
+  if (part) return { short: `${t("Convert this file to int8 first")}: ${name(part)}`, message: `${name(part)}: ${t("the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.")}` };
+  return null;
+}
+// The attentions of Settings: only what this card may run is offered. All but the automatic one wait for people to try them on
+// their cards (user, 2026-12-31), so a failure with one names it and the way back.
+const ATTENTIONS = { flash: "Flash Attention", "sage2++": "SageAttention 2++", sage1: "SageAttention 1", sage: "SageAttention", int8: "INT8 Attention", spark: "Spark Attention" };
+// Home, 2027-01-01, RTX 5060, Z-Image 1024 and Wan 2.2 14B (seconds a step: Flash 31.7, Sage 1 23.7, Sage 2++ 16.7, INT8 16.4,
+// Spark 15.7, Sol 13.3). Spark is the same as Flash on pictures; Sol drew signs and a hand nobody asked for, so it is not offered.
+const ATTENTION_NOTES = { "sage2++": "", sage1: "", int8: "", spark: "faster only in videos" };
+const attentionList = () => [["auto", t("Auto (recommended)") + (S().attentions.includes("sage2++") ? ": " + ATTENTIONS[ruleOptions().attention || "sage2++"] : "")], ["flash", ATTENTIONS.flash],
+  ...S().attentions.map((a) => [a, ATTENTIONS[a] + (ATTENTION_NOTES[a] === "" ? "" : " · " + t(ATTENTION_NOTES[a] || "not tested by us yet"))])];
+function attentionFault(e) {
+  const a = S().attention;
+  if ((e && e.tryAgain) || !S().attentions.includes(a) || a === "sage2++") return null;
+  const hint = t("this card or model may not support it. Set Attention in Settings back to Auto and please report it to us.");
+  return { short: `${ATTENTIONS[a]}: ${hint}`, message: `${ATTENTIONS[a]}: ${hint}\n${(e && e.message) || e}` };
+}
+// The engine draws without a LoRA that has no layer for this model and says so only in its log.
+function loraNote(job) {
+  const files = (job.status === "completed" && job.unused_loras) || [];
+  if (files.length) say("warn", `${t("This LoRA is for another model")}: ${files.join(", ")}`, `${files.join(", ")}: ${t("this LoRA is made for another model. Pick one made for this model, or turn it off.")}`);
 }
 async function jobError(job, w, h) {
   if (job.restarted) await engineBack();
@@ -3012,7 +3185,7 @@ function drawDataURL(canvas, url, w = 0, h = 0) {
 // One job per picture, so the seed rule ("after generate") and Skip work the same as in the simulation.
 async function generateReal() {
   const s = S();
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   s.running = true;
   s.progress = 0;
   s.progressText = ""; // not the last job's line (home, stage 1: "decoding… · 521 s" stayed a few seconds)
@@ -3028,7 +3201,7 @@ async function generateReal() {
   const est = estimateParts(), one = estimateSeconds(), want = engineFiles();
   const job0 = {
     mode: s.mode, prompt: s.prompt, model: modelName(), weights: weightName(), cfg: Number(s.cfg) || 1, sampler: s.sampler, scheduler: s.scheduler,
-    styles: stylesOn() ? [...s.styles] : [], loras: jobLoras(), guidance: model().guidance || 0, options: jobOptions(), tiling: s.vaeTiling,
+    styles: stylesOn() ? [...s.styles] : [], loras: jobLoras(), guidance: guidanceNow(), options: jobOptions(), tiling: s.vaeTiling,
     control: s.mode === "controlnet" ? { ...(curControl() && curControl().image ? curControl() : s.controls.find((x) => x.image)) } : null,
     cn: cnPart(), pictures: maxPictures(), from: { input: s.input, inputW: s.inputW, inputH: s.inputH, mask: s.mask, refs: [...s.refs], outpaint: { ...s.outpaint }, align: alignNow() },
     strength: Number(s.mode === "inpaint" ? s.inpaint.denoise : s.img2img.strength),
@@ -3118,6 +3291,7 @@ async function generateReal() {
         if (["completed", "failed", "cancelled"].includes(job.status)) break;
       }
       currentJob = "";
+      if (run.now) await afterStop();
       // The step rate this job had, between the first and the last step change seen (rule 1: learn this PC).
       if (job.status === "completed" && first && last && last.step > first.step) {
         learnStep((last.elapsed - first.elapsed) / (last.step - first.step), est, job.seconds); // est: the settings of this job
@@ -3132,6 +3306,7 @@ async function generateReal() {
         continue;
       }
       if (job.status === "failed") throw await jobError(job, w, h);
+      loraNote(job);
       if (job.status !== "completed" || !job.images || !job.images.length) continue;
       await drawDataURL(canvas, job.images[0]);
       if (init.mask_image) await keepOriginal(canvas, init.init_image, init.mask_image, blend);
@@ -3158,13 +3333,11 @@ async function generateReal() {
     // A graphics card build that crashes (Vulkan on a card nobody here tested, e.g. AMD) must not leave the person
     // without a picture: offer the processor build, which comes with FrugalSDCPP (rule 1: any hardware).
     const same = s.mode === job0.mode && modelName() === job0.model; // the retry reads the settings on the page
-    if (!e.tryAgain && same && onGPU() && confirm(`${t("Generation failed")}: ${e.message}\n\n${t("The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.")}`)) {
+    const file = fileFault(e) || attentionFault(e); // the processor would not take that file either
+    if (!e.tryAgain && !file && same && onGPU() && confirm(`${t("Generation failed")}: ${e.message}\n\n${t("The graphics card engine failed. Make this picture on the processor instead? It is slower but works on any PC.")}`)) {
       retryOnCPU = true;
     } else {
-      // "cannot load component from '<path>'": name the file and say what to do, not the parser's line and column.
-      const m = /cannot load component from '([^']+)'/.exec(e.message || "");
-      const why = m ? `${m[1].split(/[\\/]/).pop()}: ${t("the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.")}` : e.message;
-      sayError(t("Generation failed"), m ? { short: `${t("Convert this file to int8 first")}: ${m[1].split(/[\\/]/).pop()}`, message: why } : e);
+      sayError(t("Generation failed"), file || e);
     }
   } finally {
     currentJob = "";
@@ -3191,21 +3364,28 @@ async function generateReal() {
 const CLIP_LENGTHS = [1, 2, 3, 5, 8, 10, 15];
 const CLIP_SIDE = 1920; // a picture for a video is kept at most this long
 const clipRule = () => can().video || { fps: 24, step: 8 };
-// The lengths this model can make; a longer one chosen for another model stays chosen there.
-// With the Turbo LoRA of Wan 2.2 5B a longer video from text fades, and 5 s of 1280x704 runs out of 8 GB (home, 2026-12-28).
-// LTX-2.3 int4 on 8 GB: 15 s of 1280x704 (325 million pixels) fit, 15 s of 1344x768 (373) do not. With pictures it takes far
-// more: 5 s of 1024x576 (71) go at 16 s a step, 8 s (114) at 374 s, 10 s (142) run out of memory. Larger cards: no limit.
-const clipLengths = (given = clipPictures().some((p) => S()[p.key])) => {
-  const own = ((speedNow() || {}).lora || {}).video || {}, { fps, step, max, max_8gb, max_8gb_pictures } = clipRule(), { w, h } = outputSize();
-  const most = (given && max_8gb_pictures) || own.max_8gb || max_8gb;
-  const small = most && onGPU() && HW().vramGB > 0 && HW().vramGB < 9;
-  const fits = CLIP_LENGTHS.filter((x) => x <= (max || Infinity) && (given || x <= (own.text_max || Infinity)) &&
-    (!small || (w * h * (Math.round((x * fps) / step) * step + 1)) / 1e6 <= most));
-  return fits.length ? fits : [CLIP_LENGTHS[0]];
-};
-// Why a length is closed: with the pictures, or in any case.
-const clipTooLong = (x) => clipLengths().includes(x) ? "" : clipLengths(false).includes(x) ? t("With pictures a video needs much more memory: take a smaller size or remove the pictures") : t("Too long for this model, size and graphics card");
-const clipLength = () => Math.min(S().clipLen, clipLengths().pop());
+// The person decides what to try: no length and no size is closed, the page only says what may go wrong (user, 2027-01-01).
+// What we measured: with the Turbo LoRA of Wan 2.2 5B a longer video from text fades, and 5 s of 1280x704 runs out of 8 GB
+// (home, 2026-12-28). LTX-2.3 int4 on 8 GB: 15 s of 1280x704 (325 million pixels) fit, 15 s of 1344x768 (373) do not. With
+// pictures it takes far more: 5 s of 1024x576 (71) go at 16 s a step, 8 s (114) at 374 s, 10 s (142) run out of memory.
+const CLIP_MAX = 120, CLIP_TRIED = 15; // seconds: the most the field takes (3000 frames in makevideo.go), the longest we made
+const CLIP_SIDE_MAX = 4096; // as in makevideo.go
+function clipRisk(x = clipLength()) {
+  const own = ((speedNow() || {}).lora || {}).video || {}, { max, max_8gb, max_8gb_pictures } = clipRule(), { w, h } = outputSize();
+  const given = clipPictures().some((p) => S()[p.key]), most = (given && max_8gb_pictures) || own.max_8gb || max_8gb;
+  if (most && onGPU() && HW().vramGB > 0 && HW().vramGB < 9 && (w * h * clipFrames(x)) / 1e6 > most)
+    return t(given && max_8gb_pictures ? "With pictures this video may not fit into the graphics card's memory or may be very slow. You can try; smaller, shorter or without pictures is safer." : "This video may not fit into the graphics card's memory or may be very slow. You can try; smaller or shorter is safer.");
+  return x > Math.min(max || CLIP_TRIED, given ? Infinity : own.text_max || Infinity) ? t("Longer than was tested with this model: the end of the video may get worse. You can try.") : "";
+}
+// 3%: the sides are rounded to the model's step.
+function clipSizeRisk() {
+  const { w, h } = outputSize(), { maxSide, long } = model().size;
+  return w * h > maxSide * maxSide * 1.03 || Math.max(w, h) > (long || Infinity) ? t("Larger than was tested with this model: the picture may break. You can try.") : "";
+}
+// Until the person chooses a length, each model starts with its own: Wan 2.2 14B squeezes the movement of the prompt into 2 s
+// and it looks too fast, 3 s are fine (user, 2027-01-01).
+const clipLength = () => S().clipSec || clipRule().start || 2;
+const setClipLength = (v) => { if (Number(v) > 0) S().clipSec = Math.min(CLIP_MAX, Number(v)); };
 const clipHasSound = () => clipRule().sound !== false;
 const clipFrames = (sec = clipLength()) => { const { fps, step } = clipRule(); return Math.round((sec * fps) / step) * step + 1; };
 // The model's own upscaler: the video is made smaller, enlarged before it is decoded and finished in a few more steps
@@ -3234,18 +3414,36 @@ const clipFast = () => tinyPart().have && ((S().clipVAE || {})[clipVAEFor()] || 
 const setClipVAE = (x) => { S().clipVAE = Object.assign({}, S().clipVAE, { [clipVAEFor()]: x }); };
 const clipInfo = () => `${t("{n} frames").replace("{n}", clipFrames())} · ${clipRule().fps} FPS`;
 const clipPictures = () => [
-  { key: "clipFirst", label: "First picture", note: "The video begins with it. Without pictures it is made from the text alone." },
+  { key: "clipFirst", label: "First picture", note: clipRule().first ? "The video begins with it. This model needs it." : "The video begins with it. Without pictures it is made from the text alone." },
   { key: "clipLast", label: "Last picture", note: "The video ends with it." },
 ].slice(0, clipRule().pictures ?? 2);
-// The first picture given brings its shape: the nearest of the list.
+// The shape of the list that is nearest to a picture.
+function nearestRatio(w, h) {
+  const want = Math.abs(Math.log(w / h)), off = (r) => { const [a, b] = r.split(":").map(Number); return Math.abs(Math.log(a / b) - want); };
+  return [...RATIOS].sort((a, b) => off(a) - off(b))[0];
+}
+// A picture of another shape than the video is cut in the middle: a square portrait in 16:9 lost the top of the head (user, 2027-01-01).
+const clipShapes = {}; // the sides of the pictures given, by their key
+function clipCut() {
+  const { w, h } = outputSize();
+  for (const { key } of clipPictures()) {
+    const p = S()[key] && clipShapes[key];
+    if (!p) continue;
+    const k = (p.w / p.h) / (w / h); // below 1 the picture is taller than the video
+    if (Math.min(k, 1 / k) > 0.88) continue; // the nearest shape of the list may cut as much as this
+    const r = nearestRatio(p.w, p.h), shape = p.h > p.w ? r.split(":").reverse().join(":") : r;
+    return t(k < 1 ? "The top and the bottom of the picture will be cut off. To keep all of it, choose {shape} in Shape." : "The sides of the picture will be cut off. To keep all of it, choose {shape} in Shape.").replace("{shape}", shape);
+  }
+  return "";
+}
+// The first picture given brings its shape.
 function setClipPicture(key, dataURL) {
   const s = S(), only = !s.clipFirst && !s.clipLast;
   return loadImage(dataURL).then((img) => {
+    clipShapes[key] = { w: img.width, h: img.height };
     s[key] = dataURL;
     if (!only) return;
-    const want = Math.log(Math.max(img.width, img.height) / Math.min(img.width, img.height));
-    const off = (r) => { const [a, b] = r.split(":").map(Number); return Math.abs(Math.log(a / b) - want); };
-    Object.assign(s, { ratio: [...RATIOS].sort((a, b) => off(a) - off(b))[0], portrait: img.height > img.width, custom: null });
+    Object.assign(s, { ratio: nearestRatio(img.width, img.height), portrait: img.height > img.width, custom: null });
   });
 }
 const pickClipPicture = (key) => pickFile((d) => setClipPicture(key, d), CLIP_SIDE);
@@ -3260,14 +3458,16 @@ function clipParts(o = {}) {
   const given = clipPictures().some((p) => S()[p.key]) ? " with pictures" : "", keys = [clipKey(wt, `step${given}`), clipKey(wt, `rest${given}${clipFast() ? " fast" : ""}`)];
   const [step, rest] = keys.map(learnedValue);
   // With the upscaler the first steps are made at a smaller size: big = how many times a step of the second pass is longer.
-  const more = scale ? hiresRule().sigmas.length - 1 : 0, big = (scale || 1) ** 2, full = (step || 0) * mult;
-  return { steps, more, big, perStep: full / big, moreStep: full, before: 0, decode: (rest || 0) * mult + more * full, rest: (rest || 0) * mult, mult, size: [w, h], unknown: step == null, rough: false, keys };
+  // A model in two files counts twice as well: its two passes are of one size.
+  const two = halves() ? o.halfSteps || S().halfSteps : null;
+  const more = two ? two[1] : scale ? hiresRule().sigmas.length - 1 : 0, big = (scale || 1) ** 2, full = (step || 0) * mult;
+  return { two: !!two, steps: two ? two[0] : steps, more, big, perStep: full / big, moreStep: full, before: 0, decode: (rest || 0) * mult + more * full, rest: (rest || 0) * mult, mult, size: [w, h], unknown: step == null, rough: false, keys };
 }
 
 async function makeVideo() {
   const s = S();
   if (s.ffmpegCard) return say("warn", t("Videos need FFmpeg, a free program of its own. It is not on this PC yet."));
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   Object.assign(s, { running: true, progress: 0, progressText: "" });
   // Everything the job needs, as it is now: the person may change the settings while it runs.
   const { w, h } = outputSize(), count = Number(s.count) || 1, est = clipParts(), want = engineFiles(),
@@ -3275,13 +3475,14 @@ async function makeVideo() {
   const { prompt, negative } = styledPrompt();
   const job = {
     mode: "video", prompt, negative, width: w, height: h, steps: Number(s.steps) || 1, cfg: Number(s.cfg) || 1, sampler: s.sampler, scheduler: s.scheduler,
-    frames: clipFrames(), fps: clipRule().fps, mute: !s.clipSound || !clipHasSound(), preview: s.livePreview, loras: jobLoras(), guidance: model().guidance || 0, ...jobOptions(),
+    frames: clipFrames(), fps: clipRule().fps, mute: !s.clipSound || !clipHasSound(), preview: s.livePreview, loras: jobLoras(), guidance: guidanceNow(), ...jobOptions(),
+    ...(halves() ? { steps: s.halfSteps[1], high_steps: s.halfSteps[0] } : {}), ...(clipRule().tile ? { tile: clipRule().tile } : {}),
     ...(hiresOn() ? { hires_sigmas: hiresRule().sigmas, hires_scale: hiresScale() } : {}),
     vae_tiling: s.vaeTiling || !(HW().vramGB >= 16), // whole, even a short video needs more memory than the model
   };
-  const about = { mode: "video", prompt: s.prompt, finalPrompt: prompt, model: modelName(), weights: weightName(), steps: job.steps, cfg: job.cfg, sampler: job.sampler, scheduler: job.scheduler,
+  const about = { mode: "video", prompt: s.prompt, finalPrompt: prompt, model: modelName(), weights: weightName(), steps: job.steps + (job.high_steps || 0), highSteps: job.high_steps, cfg: job.cfg, sampler: job.sampler, scheduler: job.scheduler,
     size: `${w}x${h}`, frames: job.frames, fps: job.fps, ...(hiresOn() ? { upscaler: baseName(hiresPart(hiresScale()).file).replace(/\.safetensors$/i, ""), upscaleBy: hiresScale() } : {}),
-    loras: job.loras.map((l) => `${l.path}:${l.multiplier}`) };
+    loras: job.loras.map((l) => `${l.path}:${l.multiplier}${l.is_high_noise ? ":high" : ""}`) };
   $("placeholder").hidden = true;
   $result().hidden = false;
   try {
@@ -3294,8 +3495,7 @@ async function makeVideo() {
       if (await followMade(id, { n, count, est })) nextSeed();
     }
   } catch (e) {
-    const m = /cannot load component from '([^']+)'/.exec(e.message || "");
-    sayError(t("Generation failed"), m ? new Error(`${m[1].split(/[\\/]/).pop()}: ${t("the engine cannot read this file. Convert it to int8 on the Quantization tab, then pick the new file.")}`) : e);
+    sayError(t("Generation failed"), fileFault(e) || attentionFault(e) || e);
   } finally {
     madeEnd();
   }
@@ -3345,10 +3545,11 @@ async function followMade(id, { n = 0, count = 1, est = null } = {}) {
     if (job.status === "queued") s.progressText = `${head} · ${t("in queue")}`;
     else if (job.steps) {
       const left = rate && Math.max(0, (job.steps - job.step) * rate - (last ? job.elapsed - last.elapsed : 0)) + after;
-      s.progressText = `${head} · ${second ? `${t("Upscaler")}${est ? ` ×${Math.sqrt(est.big)}` : ""} · ` : ""}${t("step")} ${job.step}/${job.steps} · ${left > 1 ? t("{time} left").replace("{time}", `~${fmtTime(left)}`) : `${Math.round(job.elapsed || 0)} s`}`; // decoding takes longer than nothing: no "1 s left" for a minute
+      s.progressText = `${head} · ${est && est.two ? `${t(HALF_NAME[second ? 1 : 0])} · ` : second ? `${t("Upscaler")}${est ? ` ×${Math.sqrt(est.big)}` : ""} · ` : ""}${t("step")} ${job.step}/${job.steps} · ${left > 1 ? t("{time} left").replace("{time}", `~${fmtTime(left)}`) : `${Math.round(job.elapsed || 0)} s`}`; // decoding takes longer than nothing: no "1 s left" for a minute
     } else if (stage || !first) s.progressText = `${head} · ${t(stage || "loading models…")} · ${Math.round(job.elapsed || 0)} s`;
   }
   currentJob = "";
+  if (run.now) await afterStop();
   if (job.status === "failed") {
     if (job.restarted) await engineBack();
     throw new Error(job.out_of_vram ? t("Not enough memory for this video: choose a smaller size or a shorter one.") : job.crashed ? t("The engine stopped unexpectedly and has been restarted.") : job.error);
@@ -3362,20 +3563,21 @@ async function followMade(id, { n = 0, count = 1, est = null } = {}) {
     Object.assign(est, { perStep: first8, moreStep: perStep, rest, decode: rest + perStep * more }); // for the next one of this job
   }
   await addVideo(job);
+  loraNote(job);
   return true;
 }
 // The page was opened again while a video is being made.
 async function resumeMade(id) {
   const s = S();
   if (s.dockOnly || s.running) return;
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   Object.assign(s, { running: true, progress: 0, progressText: "" });
   $("placeholder").hidden = true;
   $result().hidden = false;
   try {
     // The settings of the video itself: the ones on the page may be others by now.
     const p = readParameters((await api("GET", `/api/jobs/${id}`)).parameters), [w, h] = (p.size || "").split("x").map(Number);
-    const est = w > 0 && h > 0 && makesVideo() ? clipParts({ size: { w, h }, frames: p.frames, steps: p.steps, cfg: p.cfg, scale: hiresRule() && p.upscaleBy || 0 }) : null;
+    const est = w > 0 && h > 0 && makesVideo() ? clipParts({ size: { w, h }, frames: p.frames, steps: p.steps, halfSteps: p.highSteps ? [p.highSteps, p.steps - p.highSteps] : undefined, cfg: p.cfg, scale: hiresRule() && p.upscaleBy || 0 }) : null;
     await followMade(id, { est: est && Object.assign(est, { resumed: true }) });
   } catch (e) { sayError(t("Generation failed"), e); } finally { madeEnd(); }
 }
@@ -3462,7 +3664,7 @@ async function runUpscale() {
   if (big && !vae) return say("bad", t("This model needs its own VAE: put it into models/vae."));
   if (!upFits(scale)) return say("bad", t("The result can be at most 4096 pixels long"));
   if (!engineReady() && (s.engine.status !== "off" || sdcppNeeded())) return; // the line at the top says why
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   Object.assign(s, { running: true, progress: 0, progressText: t("loading models…") });
   $("placeholder").hidden = true;
   const canvas = $result();
@@ -3489,6 +3691,7 @@ async function runUpscale() {
       s.progressText = [stage, job.parts && `${done}/${job.parts}`, rate && done < job.parts ? t("{time} left").replace("{time}", `~${fmtTime(rate * (job.parts - done))}`) : `${Math.round(job.elapsed || 0)} s`].filter(Boolean).join(" · ");
     }
     currentJob = "";
+    if (run.now) await afterStop();
     if (job.status === "failed") throw await jobError(job, input.w * scale, input.h * scale);
     if (job.status !== "completed" || !job.images || !job.images.length) return;
     const before = document.createElement("canvas");
@@ -3717,7 +3920,7 @@ async function runVideo() {
   const job = { file: PICK.up.cur().file, vae: vae && vae.file, from: s.upFrom, to: s.upFrom + upLen(), scale: upScale(), speed: s.vidSpeed, fps: s.vidFPS, mute: s.vidMute };
   if (!vae) return say("bad", t("This model needs its own VAE: put it into models/vae."));
   if (!plain && !engineReady() && (s.engine.status !== "off" || sdcppNeeded())) return; // the line at the top says why
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   Object.assign(s, { running: true, progress: 0, progressText: plain ? t("working on the video…") : t("loading models…") });
   try {
     if (!plain) await useFiles(NO_FILES);
@@ -3765,6 +3968,7 @@ async function followVideo(id, key) {
       rate && job.done < job.frames ? t("{time} left").replace("{time}", `~${fmtTime(Math.max(1, job.first_took + rate * (job.frames - job.first_done) - job.seconds))}`) : `${Math.round(job.seconds)} s`].join(" · ");
     await sleep(1000);
   }
+  if (run.now) await afterStop();
   if (job.done) s.upSpeed = Object.assign({}, s.upSpeed, { [key]: job.seconds / job.done / ((job.width * job.height) / 1e6) });
   if (job.path) {
     s.comparePos = 50;
@@ -3830,7 +4034,7 @@ async function resumeVideo() {
   upTab("Video");
   Object.assign(s, { upFrom: v.job.from, upTo: v.job.to, vidSpeed: v.job.speed, vidFPS: v.job.fps, vidMute: v.job.mute, vidFile: v.job.model || NO_MODEL, vidScale: v.job.scale, running: true });
   upShowFrame();
-  Object.assign(run, { skip: false, stop: false });
+  freshRun();
   followVideo(v.id, upSpeedKey()).catch((e) => sayError(t("Upscale failed"), e)).finally(() => {
     Object.assign(s, { running: false, progressText: "" });
     if (gallery[active]) showFromGallery(active);
@@ -3930,7 +4134,7 @@ function parametersText(p, negative) {
     ["Seed", p.seed], ["Size", p.size], ["Model", p.model && oneFormat(`${p.model} ${p.weights || ""}`.trim())], ["Mode", p.mode],
     ["Denoising strength", p.strength], ["Control type", p.controlType], ["Control strength", p.controlStrength],
     ["Lora", p.loras && p.loras.length ? p.loras.join(" ") : null], ["Styles", p.styles && p.styles.length ? p.styles.join(" ") : null],
-    ["Frames", p.frames], ["FPS", p.fps], ["Layer", p.layer], ["Upscaler", p.upscaler], ["Upscale by", p.upscaleBy],
+    ["High noise steps", p.highSteps], ["Frames", p.frames], ["FPS", p.fps], ["Layer", p.layer], ["Upscaler", p.upscaler], ["Upscale by", p.upscaleBy],
     ["Version", `FrugalSDCPP ${S().version || ""}`.trim()]];
   return `${p.finalPrompt || p.prompt || ""}\n` + (negative ? `Negative prompt: ${negative}\n` : "") +
     fields.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `${k}: ${v}`).join(", ");
@@ -4059,7 +4263,7 @@ function readParameters(text) {
     negative: n < 0 ? undefined : head.slice(n).join("\n").slice("Negative prompt: ".length), model: get("Model") && oneFormat(get("Model")),
     seed: num("Seed"), steps: num("Steps"), cfg: num("CFG scale"), sampler: get("Sampler"), scheduler: get("Schedule type"),
     size: get("Size"), strength: num("Denoising strength"), loras: get("Lora"), upscaler: get("Upscaler"), upscaleBy: num("Upscale by"),
-    frames: num("Frames"), videoSpeed: num("Video speed"), fps: num("FPS") };
+    highSteps: num("High noise steps"), frames: num("Frames"), videoSpeed: num("Video speed"), fps: num("FPS") };
   for (const k in p) if (p[k] === undefined) delete p[k];
   return p;
 }
@@ -4071,12 +4275,13 @@ async function useSettings(p) {
   Object.assign(s, { prompt: p.prompt || "", negative: p.negative || "", styles: [] }); // the saved prompt has the styles in it
   if (Number.isFinite(p.seed)) Object.assign(s, { seed: p.seed, seedMode: "fixed" });
   if (p.steps >= 1) s.steps = p.steps;
+  if (halves()) p.highSteps >= 1 && p.highSteps < p.steps ? (s.halfSteps = [p.highSteps, p.steps - p.highSteps]) : (s.steps = s.halfSteps[0] + s.halfSteps[1]);
   if (p.cfg >= 0) s.cfg = p.cfg;
   if (MOCK.samplers.includes(p.sampler)) s.sampler = p.sampler;
   if (MOCK.schedulers.includes(p.scheduler)) s.scheduler = p.scheduler;
   if (p.strength > 0 && s.mode === "img2img") s.img2img.strength = p.strength;
   if (p.strength > 0 && s.mode === "inpaint") s.inpaint.denoise = p.strength;
-  if (s.mode === "video" && p.frames && p.fps) s.clipLen = clipLengths().find((x) => clipFrames(x) >= p.frames) || s.clipLen;
+  if (s.mode === "video" && p.frames && p.fps) setClipLength(+((p.frames - 1) / p.fps).toFixed(2));
   if (s.mode === "video") s.clipHires = p.upscaler ? p.upscaleBy || 2 : 0;
   if (!usesRatio() || !(w > 0 && h > 0) || (p.upscaler && s.mode !== "video")) return; // the size of an enlarged picture is not one to draw at
   for (const ratio of RATIOS) for (const side of sides()) for (const portrait of [false, true]) {

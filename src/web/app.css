@@ -234,6 +234,9 @@ dialog.pictures { width: min(1100px, 96vw); max-width: none; }
 .hint.at-bottom { margin-top: auto; padding-top: 16px; } /* at the bottom of the tab, apart from the time estimate */
 .dock-body > .clip-tab { flex: 1 0 auto; margin-bottom: 10px; }
 .clip-tab > .slots { min-height: 120px; }
+.clip-tab .ctl { flex-wrap: wrap; max-width: 100%; }
+.clip-tab .ctl .clock { width: 46px; min-width: 0; appearance: textfield; }
+.clip-tab .ctl .clock::-webkit-inner-spin-button { display: none; }
 .slot .fill span.own { padding: 0 6px; }
 .group, .mode-tab { display: flex; flex-direction: column; gap: 10px; }
 .mode-tab { gap: 6px; }
@@ -324,7 +327,12 @@ dialog.pictures { width: min(1100px, 96vw); max-width: none; }
 .model-halves .sampling::before { content: ""; position: absolute; left: -13px; top: 0; bottom: 0; width: 1px; background: var(--line); }
 .model-halves > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .model-halves .cap-text { font-size: calc(11px + var(--bigger, 0px)); color: var(--muted); margin-bottom: -4px; }
+.lora-cap { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.lora-cap small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-halves .link { align-self: flex-start; text-align: left; }
+.model-halves.one { grid-template-columns: minmax(0, 1fr); }
+.model-halves.one .sampling::before { display: none; }
+.model-halves.two .cap-text { margin-bottom: 0; }
 .model-halves select, .model-halves .cap input.steps { width: 100%; min-width: 0; }
 .model-halves .seg.small { flex: none; }
 .model-halves .seg.small button { padding: 3px 4px; }
@@ -340,7 +348,7 @@ dialog.pictures { width: min(1100px, 96vw); max-width: none; }
 /* A narrow panel has no room for two halves: speed and sampling first, LoRA under them. */
 @container (max-width: 470px) {
   .model-halves { grid-template-columns: minmax(0, 1fr); }
-  .model-halves .sampling { order: -1; }
+  .model-halves:not(.two) .sampling { order: -1; } /* the start stays above the finish */
   .model-halves .sampling::before { display: none; }
 }
 .bundle-row .x { padding: 0 2px; }

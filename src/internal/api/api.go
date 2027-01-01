@@ -3,7 +3,7 @@
 //	GET  /api/status            engine state (off, starting, ready, restarting, failed)
 //	POST /api/generate          one picture; returns {"id": ...}
 //	GET  /api/jobs/{id}         status, progress, latest preview and, when done, the picture
-//	POST /api/jobs/{id}/cancel  stop at the end of the current step
+//	POST /api/jobs/{id}/cancel  stop at the end of the current step; ?now=1: at once, the engine starts again
 //	POST /api/upscale           one enlarged picture; returns {"id": ...}
 //	/api/video                  videos of the Upscale tab, see video.go
 //	POST /api/save              a finished picture into outputs/<date>/ with its parameters
@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,6 +75,7 @@ type Server struct {
 	jobMu   sync.Mutex
 	lastJob string // the latest picture job, to tell whether one is running
 	crashes int    // the engine's crashes when that job was sent
+	halted  string // the job that was stopped by a restart of the engine, see halt
 	refs    bool   // that job had reference pictures
 
 	mu     sync.RWMutex // guards Engine, Client and Reason, which change when a downloaded build starts
@@ -108,7 +110,7 @@ func (s *Server) buildInfo() *sdcpp.Info {
 		return nil
 	}
 	s.info, s.infoBuild, s.infoTried = nil, server, time.Now()
-	in := sdcpp.Describe(server, name)
+	in := sdcpp.Describe(server, name, 5*time.Second)
 	if in.Version == "" {
 		return nil
 	}
@@ -176,11 +178,19 @@ func (s *Server) startOffer(w http.ResponseWriter, b sdcpp.Build) {
 		if s.Engine == nil {
 			s.settle(b) // nothing runs from there; else toBuild does it
 			if s.Pending != nil {
-				s.Pending.Server, s.Build = sdcpp.Server(s.SdcppDir, b), &b
+				s.Build = &b
+				s.useBuild(s.Pending, b)
 			}
 		}
 	}()
 	writeJSON(w, map[string]string{"state": "downloading"})
+}
+
+// useBuild gives the config of an engine that waits the build b that was just unpacked. Its attention kernels are known
+// only now: without them "auto" stayed slow until the next start of FrugalSDCPP (Debian, 2027-01-01).
+func (s *Server) useBuild(cfg *engine.Config, b sdcpp.Build) {
+	cfg.Server = sdcpp.Server(s.SdcppDir, b)
+	cfg.Attentions = sdcpp.Attentions(s.SdcppDir, b, s.pc())
 }
 
 // settle puts a downloaded newer build in place; the engine must be stopped.
@@ -223,9 +233,10 @@ func (s *Server) startDownload(w http.ResponseWriter) {
 			return
 		}
 		fmt.Printf("installed %s into %s\n", b.Name, s.SdcppDir)
-		s.mu.RLock()
+		s.mu.Lock()
+		s.useBuild(pending, *b)
 		reason := s.Reason
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		if strings.HasPrefix(reason, "files not found") {
 			return // the models are still missing: the engine starts on the next start of FrugalSDCPP
 		}
@@ -310,6 +321,8 @@ type JobView struct {
 	Crashed bool `json:"crashed,omitempty"`
 	// Refused: it exited on a failed check of a job with reference pictures: the model cannot take them, on any device.
 	Refused bool `json:"refused,omitempty"`
+	// UnusedLoRAs: files made for another model, which changed nothing in this job.
+	UnusedLoRAs []string `json:"unused_loras,omitempty"`
 	// Of a video (generateVideo): the finished MP4, its name for the gallery and the settings in it.
 	Path       string `json:"path,omitempty"`
 	Picture    string `json:"picture,omitempty"`
@@ -400,6 +413,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.setThreads(w, req.Threads)
 		return
 	}
+	if path == "engine/place" && r.Method == http.MethodPost {
+		var req struct{ Part, On string } // one of engine.Places and its value
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.setPlace(w, req.Part, req.On)
+		return
+	}
 	if path == "engine/folders" && r.Method == http.MethodPost {
 		var req struct {
 			Dirs []string `json:"dirs"`
@@ -435,7 +457,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "jobs/"):
 		rest := strings.TrimPrefix(path, "jobs/")
 		if id, ok := strings.CutSuffix(rest, "/cancel"); ok && r.Method == http.MethodPost {
-			s.cancel(w, id)
+			s.cancel(w, id, r.URL.Query().Get("now") != "")
 		} else if r.Method == http.MethodGet && !strings.Contains(rest, "/") {
 			s.job(w, rest)
 		} else {
@@ -459,6 +481,10 @@ type statusView struct {
 	Version    string        `json:"version"`
 	Threads    int           `json:"threads"` // of config.json; 0: all logical processors
 	ExtraDirs  []string      `json:"extra_model_dirs"`
+	TextOn     string        `json:"text_encoder_on"` // of config.json: auto, gpu, cpu
+	VAEOn      string        `json:"vae_on"`
+	Attention  string        `json:"attention"`  // of config.json
+	Attentions []string      `json:"attentions"` // what this card and build can be asked for besides auto and flash
 	// TilingFixed: VAE tiling cannot be switched off on this device.
 	TilingFixed bool `json:"vae_tiling_fixed"`
 }
@@ -512,9 +538,15 @@ func (s *Server) status(w http.ResponseWriter) {
 	}
 	if s.Engine != nil {
 		c := s.Engine.Config()
-		v.Threads, v.ExtraDirs = c.Threads, c.ExtraDirs
+		v.Threads, v.ExtraDirs, v.TextOn, v.VAEOn = c.Threads, c.ExtraDirs, c.TextEncoderOn, c.VAEOn
 	} else if s.Pending != nil {
-		v.Threads, v.ExtraDirs = s.Pending.Threads, s.Pending.ExtraDirs
+		v.Threads, v.ExtraDirs, v.TextOn, v.VAEOn = s.Pending.Threads, s.Pending.ExtraDirs, s.Pending.TextEncoderOn, s.Pending.VAEOn
+	}
+	if s.Engine != nil {
+		c := s.Engine.Config()
+		v.Attention, v.Attentions = c.AttentionOn(), c.Attentions
+	} else if s.Pending != nil {
+		v.Attention, v.Attentions = s.Pending.AttentionOn(), s.Pending.Attentions
 	}
 	s.made.mu.Lock()
 	if s.made.running {
@@ -719,6 +751,10 @@ func (s *Server) toBuild(w http.ResponseWriter, name string, save bool) {
 		s.Engine.Stop()
 	}
 	s.settle(b)
+	if cfg.RAMGB = 0; b.Name != "cpu" {
+		cfg.RAMGB = hw.RAMGB
+	}
+	cfg.Attentions = sdcpp.Attentions(s.SdcppDir, b, hw) // after settle: an update may bring it
 	if s.Engine == nil && strings.HasPrefix(s.Reason, "files not found") {
 		s.Pending, s.Build, s.GPU = &cfg, &b, gpu
 		writeJSON(w, map[string]any{"restarted": false, "state": engine.State{Status: "off", Error: s.Reason}})
@@ -765,6 +801,35 @@ func (s *Server) setThreads(w http.ResponseWriter, n int) {
 		return
 	}
 	restarted, err := s.Engine.SetThreads(n)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, map[string]any{"restarted": restarted, "state": s.Engine.State()})
+}
+
+// setPlace keeps in config.json where the text encoder or the VAE is computed and restarts the engine with it.
+func (s *Server) setPlace(w http.ResponseWriter, part, on string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Engine == nil && s.Pending == nil {
+		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off: "+s.Reason))
+		return
+	}
+	if !slices.Contains(engine.Places[part], on) {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("unknown place %q of %q", on, part))
+		return
+	}
+	if err := engine.SavePlace(s.ConfigPath, part, on); err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.Engine == nil {
+		s.Pending.SetPlace(part, on)
+		writeJSON(w, map[string]any{"restarted": false, "state": engine.State{Status: "off", Error: s.Reason}})
+		return
+	}
+	restarted, err := s.Engine.SetPlace(part, on)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
 		return
@@ -988,7 +1053,7 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.jobMu.Lock()
-	s.lastJob, s.crashes, s.refs = id, crashes, len(req.RefImages) > 0
+	s.lastJob, s.halted, s.crashes, s.refs = id, "", crashes, len(req.RefImages) > 0
 	s.jobMu.Unlock()
 	writeJSON(w, map[string]string{"id": id})
 }
@@ -1019,7 +1084,7 @@ func (g *GenerateRequest) tiling(st engine.State) bool {
 	if g.VAETiling != nil && !st.TilingFixed() {
 		return *g.VAETiling
 	}
-	return st.Tiling
+	return st.Tiling && !st.VAEOnCPU // on a processor tiles only take twice the time
 }
 
 // loraPaths puts the names sd-server uses in place of the file names.
@@ -1089,8 +1154,14 @@ func (s *Server) job(w http.ResponseWriter, id string) {
 
 // look asks the engine about a job; call with s.mu held and an engine there.
 func (s *Server) look(id string) (*JobView, *sdclient.Job, error) {
+	if s.wasHalted(id) {
+		return &JobView{ID: id, Status: "cancelled", Restarted: true}, nil, nil
+	}
 	j, err := s.Client.Job(id)
 	if err != nil {
+		if s.wasHalted(id) {
+			return &JobView{ID: id, Status: "cancelled", Restarted: true}, nil, nil
+		}
 		if v := s.crashed(id); v != nil {
 			return v, nil, nil
 		}
@@ -1138,6 +1209,9 @@ func (s *Server) look(id string) (*JobView, *sdclient.Job, error) {
 			v.Error = string(j.Error)
 		}
 	}
+	if j.Status == "completed" {
+		v.UnusedLoRAs = s.Engine.UnusedLoRAs()
+	}
 	if j.Status == "failed" {
 		console.Failed(id, v.Error)
 		v.OutOfVRAM = s.Engine.OutOfVRAM()
@@ -1148,9 +1222,50 @@ func (s *Server) look(id string) (*JobView, *sdclient.Job, error) {
 	return &v, j, nil
 }
 
-func (s *Server) cancel(w http.ResponseWriter, id string) {
+// halt stops the latest job at once by a restart of the engine; false: it is over already.
+func (s *Server) halt() (bool, error) {
+	s.jobMu.Lock()
+	id := s.lastJob
+	s.jobMu.Unlock()
+	if s.Engine == nil || id == "" {
+		return false, nil
+	}
+	if j, err := s.Client.Job(id); err == nil && j.Done() {
+		return false, nil
+	}
+	s.jobMu.Lock()
+	s.halted = id
+	s.jobMu.Unlock()
+	console.Stopped()
+	return true, s.Engine.Restart()
+}
+
+// wasHalted tells whether halt ended this job: the new sd-server knows nothing of it.
+func (s *Server) wasHalted(id string) bool {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	return id != "" && s.halted == id
+}
+
+func (s *Server) cancel(w http.ResponseWriter, id string, now bool) {
 	if s.Engine == nil {
 		httpError(w, http.StatusServiceUnavailable, errors.New("the engine is off"))
+		return
+	}
+	if now {
+		s.jobMu.Lock()
+		last := s.lastJob
+		s.jobMu.Unlock()
+		if id != last {
+			httpError(w, http.StatusNotFound, errors.New("this job is not running"))
+			return
+		}
+		restarted, err := s.halt()
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true, "restarted": restarted})
 		return
 	}
 	if err := s.Client.Cancel(id); err != nil {

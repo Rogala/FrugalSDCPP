@@ -35,6 +35,10 @@ type VideoGenRequest struct {
 	// HiresSigmas: made smaller, then enlarged by the model's own upscaler (HiresScale, 1.5 or 2) and finished with these steps.
 	HiresSigmas []float64 `json:"hires_sigmas"`
 	HiresScale  float64   `json:"hires_scale"`
+	// HighSteps: a model in two files (Wan 2.2 14B): the steps of the half that begins; Steps are then those of the other one.
+	HighSteps int `json:"high_steps"`
+	// Tile: the VAE of this model works in tiles of this width and height, in pixels, all frames at once.
+	Tile []int `json:"tile"`
 }
 
 // hires sets the size of the first pass and describes the second one; nil: one pass. Both sizes must be ones the engine
@@ -53,6 +57,12 @@ func (g *VideoGenRequest) hires(upscaler string) (*sdclient.Hires, error) {
 	g.Width, g.Height = int(float64(g.Width)/g.HiresScale), int(float64(g.Height)/g.HiresScale)
 	return h, nil
 }
+
+// Only against nonsense: the person decides what to try, the page warns (CLIP_MAX and CLIP_SIDE_MAX in app.js).
+const (
+	maxMadeSide   = 4096
+	maxMadeFrames = 3000
+)
 
 type madeState struct {
 	mu      sync.Mutex
@@ -87,11 +97,11 @@ func (s *Server) generateVideo(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	if g.Width < 64 || g.Height < 64 || g.Width > maxVideoSide+128 || g.Height > maxVideoSide+128 || g.Steps < 1 || g.Steps > 200 {
+	if g.Width < 64 || g.Height < 64 || g.Width > maxMadeSide || g.Height > maxMadeSide || g.Steps < 1 || g.Steps > 200 {
 		bad("size or steps out of range")
 		return
 	}
-	if g.Frames < 1 || g.Frames > 1000 || g.FPS < 1 || g.FPS > 60 {
+	if g.Frames < 1 || g.Frames > maxMadeFrames || g.FPS < 1 || g.FPS > 60 {
 		bad("the length or the frame rate is out of range")
 		return
 	}
@@ -122,12 +132,19 @@ func (s *Server) generateVideo(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
+	if (g.HighSteps > 0) != (st.Files.HighNoise != "") || g.HighSteps < 0 || g.HighSteps > 200 {
+		bad("the steps do not fit the model: one in two files needs steps for both")
+		return
+	}
 	req := &sdclient.VideoRequest{
 		Prompt: g.Prompt, NegativePrompt: g.Negative, Width: g.Width, Height: g.Height, Seed: g.Seed,
 		VideoFrames: g.Frames, FPS: g.FPS, Strength: 1, SampleParams: g.sampling(),
-		VAETilingParams: videoTiling(g.tiling(st), st.Files),
+		VAETilingParams: videoTiling(g.tiling(st), st.Files, g.Tile),
 		OutputFormat:    "avi", OutputCompression: 95, // every build of the engine writes it, with the sound
 		LoRA: g.LoRAs, InitImage: stripDataURL(g.InitImage), EndImage: stripDataURL(g.EndImage), Hires: hires,
+	}
+	if g.HighSteps > 0 {
+		req.HighNoise = &sdclient.HighNoise{SampleSteps: g.HighSteps}
 	}
 	if g.Preview && st.Preview != "vae" { // the VAE would decode the whole video at every step
 		req.Preview, req.PreviewInterval = st.Preview, 1
@@ -139,14 +156,14 @@ func (s *Server) generateVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	crashes, _ := s.Engine.Crashes()
-	console.Job("video %dx%d, %d frames, %d fps, %d steps, %s, seed %d, %s", width, height, g.Frames, g.FPS, g.Steps, g.Sampler, g.Seed, filepath.Base(st.Files.Diffusion))
+	console.Job("video %dx%d, %d frames, %d fps, %d steps, %s, seed %d, %s", width, height, g.Frames, g.FPS, g.HighSteps+g.Steps, g.Sampler, g.Seed, filepath.Base(st.Files.Diffusion))
 	id, err := s.Client.SubmitVideo(req)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
 	s.jobMu.Lock()
-	s.lastJob, s.crashes, s.refs = id, crashes, g.InitImage != "" || g.EndImage != ""
+	s.lastJob, s.halted, s.crashes, s.refs = id, "", crashes, g.InitImage != "" || g.EndImage != ""
 	s.jobMu.Unlock()
 	s.made.view, s.made.running = JobView{ID: id, Status: "queued", Parameters: g.Parameters}, true
 	go s.watchVideo(id, &g, tools)
@@ -229,12 +246,18 @@ func (s *Server) saveMade(b64 string, g *VideoGenRequest, tools video.Tools) (st
 	if err := video.Pack(context.Background(), tools, src, !g.Mute, "\n"+g.Parameters, out); err != nil {
 		return "", err
 	}
-	return s.Saver.SaveVideo(out, "video", g.Seed, time.Now())
+	return s.Saver.SaveVideo(out, g.Parameters, "video", g.Seed, time.Now())
 }
 
 // videoTiling splits the decoding of a video in space and in time. The small decoders (TAEHV) are not split in time:
 // the engine starts each part of them without the memory of the frames before it, so the colours jumped every
 // 12 frames (home, RTX 5060, Wan 2.2 5B with taew2_2, 2026-12-28).
-func videoTiling(on bool, f engine.Files) sdclient.Tiling {
+//
+// tile: the VAE of Wan 2.1 decodes 81 frames of 832x480 in tiles of 448x320 in 35 s with 4.5 GB; whole it wants 12.8 GB and
+// takes 129 s on a card of 8 GB, and the picture is the same (47 dB; home, RTX 5060, 2026-12-30).
+func videoTiling(on bool, f engine.Files, tile []int) sdclient.Tiling {
+	if on && len(tile) == 2 && tile[0] >= 64 && tile[1] >= 64 {
+		return sdclient.Tiling{Enabled: true, TileW: tile[0], TileH: tile[1], Overlap: 0.25}
+	}
 	return sdclient.Tiling{Enabled: on, Temporal: on && !f.TAEDecode}
 }

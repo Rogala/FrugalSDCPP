@@ -43,9 +43,27 @@ const DefaultExclude = `(?i)(embed|final_layer|lm_head|norm|^proj_out|^model\.di
 // (RTX 5060, 2026-12-29, Qwen-Image-Edit 2511: 13.7 GB instead of 10.3).
 var int8Only = regexp.MustCompile(`(?i)(adaln_modulation_(self_attn|cross_attn|mlp)\.|_stream_modulations\.|^transformer_blocks\.\d+\.(img|txt)_mod\.\d+$)`)
 
+// qwenImageAttention matches the attention layers of the picture in Qwen-Image's blocks. In int4 they leave a mosaic, like
+// strokes of paint, at 40 steps; in int8, with the text's attention still in int4, the picture is as clean as int8
+// (RTX 5060, 2026-12-30, Qwen-Image-Edit 2511: 14.8 GB instead of 13.7).
+var qwenImageAttention = regexp.MustCompile(`^(transformer_blocks\.\d+)\.attn\.(to_q|to_k|to_v|to_out\.0)$`)
+
+// staysInt8 tells whether layer m of f keeps int8 in the mixed and int4 modes. Qwen-Image 2.1 has attention layers of the
+// same names but no img_mod in its blocks; its int4 is clean and does not change.
+func staysInt8(f *st.File, m string) bool {
+	if int8Only.MatchString(m) {
+		return true
+	}
+	if x := qwenImageAttention.FindStringSubmatch(m); x != nil {
+		_, ok := f.ByName[x[1]+".img_mod.1.weight"]
+		return ok
+	}
+	return false
+}
+
 // mlpPattern selects feed-forward layers for ModeMixed.
-// FLUX.3 names them mlp_in / mlp_out.
-var mlpPattern = regexp.MustCompile(`(?i)(feed_forward|\.mlp\.|\.mlp_(in|out)(\.|$)|\.ffn\.|\.ff\.|_mlp\.)`)
+// FLUX.3 names them mlp_in / mlp_out, T5 DenseReluDense (without it a mixed T5 was the same as int8).
+var mlpPattern = regexp.MustCompile(`(?i)(feed_forward|\.mlp\.|\.mlp_(in|out)(\.|$)|\.ffn\.|\.ff\.|_mlp\.|\.DenseReluDense\.)`)
 
 // layerGroup returns the convrot group of a layer: the wanted one, or for a wide layer it does not divide the largest that
 // does (Boogu's 3360 takes 16, as in ComfyUI's own int8 file). 0: the layer stays in float. Narrow layers and those of
@@ -257,7 +275,7 @@ func plan(f *st.File, opt Options) ([]step, error) {
 			continue
 		}
 		kind := toInt8
-		if (opt.Mode == ModeInt4 || (opt.Mode == ModeMixed && mlpPattern.MatchString(m))) && !int8Only.MatchString(m) {
+		if (opt.Mode == ModeInt4 || (opt.Mode == ModeMixed && mlpPattern.MatchString(m))) && !staysInt8(f, m) {
 			kind = toInt4
 		}
 		markReplaced()

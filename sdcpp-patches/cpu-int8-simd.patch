@@ -1,15 +1,13 @@
 diff --git a/src/core/cpu/int8.cpp b/src/core/cpu/int8.cpp
-index 1cba34d..d70b3bd 100644
+index 1cba34dd..8f40dc24 100644
 --- a/src/core/cpu/int8.cpp
 +++ b/src/core/cpu/int8.cpp
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,4 @@
 +#include "core/cpu/int8_gemm.h"
-+#include "core/cpu/op_profile.h"
-+#include "core/console_output.h"
  #include "core/cpu/registration.h"
  #include "core/ggml_extensions.h"
  
-@@ -22,20 +25,8 @@ namespace sd_cpu {
+@@ -22,20 +23,8 @@ namespace sd_cpu {
          const int64_t k   = e.op.input->ne[0];
          const int group   = e.op.group_size;
          const auto* input = static_cast<const float*>(e.op.input->data);
@@ -32,7 +30,7 @@ index 1cba34d..d70b3bd 100644
      }
      static void decode_w4a8(ggml_tensor*, int ith, int nth, void* data) {
          const auto& e        = *static_cast<I8Execution*>(data);
-@@ -57,26 +48,19 @@ namespace sd_cpu {
+@@ -57,26 +46,19 @@ namespace sd_cpu {
      }
  
      static void multiply(ggml_tensor*, int ith, int nth, void* data) {
@@ -56,522 +54,412 @@ index 1cba34d..d70b3bd 100644
 -                value += bias[column];
 -            e.output[index] = value;
 -        }
-+        auto& e        = *static_cast<I8Execution*>(data);
-+        const auto& op = e.op;
-+        I8GemmArgs g   = {};
-+        g.a            = e.quant;
-+        g.a_scale      = e.scales;
-+        g.w            = e.decoded ? e.decoded : static_cast<const int8_t*>(op.weight->data);
-+        g.w_scale      = op.weight_scale ? static_cast<const float*>(op.weight_scale->data) : nullptr;
-+        g.bias         = op.bias ? static_cast<const float*>(op.bias->data) : nullptr;
-+        g.rows         = e.rows;
-+        g.n            = op.weight->ne[1];
-+        g.k            = op.k();
-+        g.out          = e.output;
-+        i8_gemm(g, ith, nth);
++        const auto& e     = *static_cast<I8Execution*>(data);
++        const auto& op    = e.op;
++        I8GemmArgs args   = {};
++        args.input        = e.quant;
++        args.input_scale  = e.scales;
++        args.weight       = e.decoded ? e.decoded : op.weight->data;
++        args.weight_scale = op.weight_scale ? static_cast<const float*>(op.weight_scale->data) : nullptr;
++        args.bias         = op.bias ? static_cast<const float*>(op.bias->data) : nullptr;
++        args.rows         = e.rows;
++        args.n            = op.weight->ne[1];
++        args.k            = op.k();
++        args.output       = e.output;
++        i8_gemm(args, ith, nth);
      }
      static bool overlaps(const ggml_tensor* dst, const ggml_tensor* src) {
          if (!src)
-@@ -124,6 +108,7 @@ namespace sd_cpu {
-         if (e.op.input->type == GGML_TYPE_F32) {
-             e.quant     = reinterpret_cast<int8_t*>(scratch);
-             e.scales    = reinterpret_cast<float*>(scratch + (size_t(ggml_nelements(e.op.input)) + 3) / 4 * 4);
-+            OpTimer timer("i8.quantize_input");
-             auto status = run(context->backend, dst, quantize, &e);
-             if (status != GGML_STATUS_SUCCESS)
-                 return status;
-@@ -133,6 +118,7 @@ namespace sd_cpu {
-         }
-         if (e.op.codebook) {
-             e.decoded   = reinterpret_cast<int8_t*>(scratch + quant_size + ggml_nbytes(dst));
-+            OpTimer timer("i8.decode_w4a8");
-             auto status = run(context->backend, dst, decode_w4a8, &e);
-             if (status != GGML_STATUS_SUCCESS)
-                 return status;
-@@ -141,6 +127,7 @@ namespace sd_cpu {
-         for (auto* input : dst->src)
-             alias |= overlaps(dst, input);
-         e.output    = alias ? reinterpret_cast<float*>(scratch + quant_size) : static_cast<float*>(dst->data);
-+        OpTimer timer("i8.multiply");
-         auto status = run(context->backend, dst, multiply, &e);
-         if (status == GGML_STATUS_SUCCESS && alias)
-             std::memcpy(dst->data, e.output, ggml_nbytes(dst));
-@@ -160,6 +147,7 @@ namespace sd_cpu {
-         e.quant         = static_cast<int8_t*>(alias ? ggml_backend_buffer_get_base(context->workspace) : dst->data);
-         const int64_t k = dst->ne[0], padded = (e.rows + 3) / 4 * 4;
-         e.scales    = reinterpret_cast<float*>(e.quant + k * padded);
-+        OpTimer timer("convrot.quantize");
-         auto status = run(context->backend, dst, quantize, &e);
-         if (status == GGML_STATUS_SUCCESS) {
-             std::memset(e.quant + k * e.rows, 0, k * (padded - e.rows));
-@@ -271,6 +259,7 @@ namespace sd_cpu {
-         return run(context->backend, dst, quantize_lora_rows, &e);
-     }
-     void register_i8(ggml_backend_dev_t device) {
-+        LOG_INFO("CPU int8/w4 kernel: %s", i8_gemm_isa_name());
-         ggml_ext_kernel_desc d = {};
-         d.abi_version          = GGML_EXT_ABI_VERSION;
-         d.priority             = 100;
 diff --git a/src/core/cpu/int8_gemm.cpp b/src/core/cpu/int8_gemm.cpp
 new file mode 100644
-index 0000000..2e703f2
+index 00000000..082836dc
 --- /dev/null
 +++ b/src/core/cpu/int8_gemm.cpp
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,393 @@
 +#include "core/cpu/int8_gemm.h"
++#include "core/ggml_extensions.h"
 +
++#ifndef SD_USE_UPSTREAM_GGML
 +#include <algorithm>
 +#include <cmath>
-+#include <cstdlib>
 +#include <cstring>
 +#include <vector>
 +
 +#if defined(__x86_64__) || defined(_M_X64)
-+#define SD_I8_X86 1
++#define SD_I8_X86
 +#include <immintrin.h>
-+#if defined(_MSC_VER)
++#ifdef _MSC_VER
 +#include <intrin.h>
 +#else
 +#include <cpuid.h>
 +#endif
++
++// The library is built for a baseline CPU, so the kernels enable their instruction sets per function.
 +#if defined(__GNUC__) || defined(__clang__)
 +#define SD_TARGET(isa) __attribute__((target(isa)))
 +#else
 +#define SD_TARGET(isa)
 +#endif
++
++#if defined(__clang__)
++#define SD_I8_AVX_VNNI (__clang_major__ >= 12)
++#elif defined(__GNUC__)
++#define SD_I8_AVX_VNNI (__GNUC__ >= 11)
++#else
++#define SD_I8_AVX_VNNI (_MSC_VER >= 1929)
++#endif
 +#endif
 +
 +namespace sd_cpu {
 +
-+    namespace {
++    // One tile is input_rows x weight_rows dot products: with 16 vector registers their sums stay in registers.
++    static constexpr int tile_input_rows  = 2;
++    static constexpr int tile_weight_rows = 4;
 +
-+        enum class Isa { scalar,
-+                         avx2,
-+                         avx512vnni,
-+                         avxvnni };
++    // Threads take whole blocks. The input rows of a block have to stay in the L2 cache while the weights stream past.
++    static constexpr int64_t block_input_rows = 128;
++    // One cache line of the output, so that threads do not write to the same line.
++    static constexpr int64_t cache_line_bytes  = 64;
++    static constexpr int64_t block_weight_rows = cache_line_bytes / sizeof(float);
++    static_assert(block_weight_rows % tile_weight_rows == 0);
 +
-+        // A 2x4 micro tile: dot products of two activation rows with four weight rows over
-+        // [0, kv), kv a multiple of the kernel's step. "Biased" kernels add 128 to every activation (so the
-+        // unsigned x signed VNNI instruction can be used); the caller removes 128 * sum(w).
-+        using TileFn = void (*)(const int8_t* const* a, const int8_t* const* w, int64_t kv, int32_t* out);
++    using TileFn = void (*)(const int8_t* const* x, const int8_t* const* w, int64_t k, int32_t* sums);
++
++    struct TileKernel {
++        TileFn run;
++        int64_t step;         // k must be a multiple of this
++        int32_t input_shift;  // added to every input value, the caller subtracts input_shift * sum(w)
++    };
 +
 +#ifdef SD_I8_X86
-+        void cpuid(int leaf, int sub, int regs[4]) {
-+#if defined(_MSC_VER)
-+            __cpuidex(regs, leaf, sub);
++    enum class SIMDLevel { NONE,
++                           AVX2,
++                           AVX_VNNI };
++
++    static void cpuid(int leaf, int subleaf, int regs[4]) {
++#ifdef _MSC_VER
++        __cpuidex(regs, leaf, subleaf);
 +#else
-+            unsigned int r[4];
-+            __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
-+            for (int i = 0; i < 4; ++i)
-+                regs[i] = int(r[i]);
++        __cpuid_count(leaf, subleaf, regs[0], regs[1], regs[2], regs[3]);
 +#endif
-+        }
-+
-+        uint64_t xcr0() {
-+#if defined(_MSC_VER)
-+            return _xgetbv(0);
-+#else
-+            uint32_t lo, hi;
-+            __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-+            return (uint64_t(hi) << 32) | lo;
-+#endif
-+        }
-+
-+        Isa detect_isa() {
-+            int r[4];
-+            cpuid(0, 0, r);
-+            if (r[0] < 7)
-+                return Isa::scalar;
-+            cpuid(1, 0, r);
-+            const bool osxsave = r[2] & (1 << 27), avx = r[2] & (1 << 28);
-+            if (!osxsave || !avx || (xcr0() & 6) != 6)
-+                return Isa::scalar;
-+            cpuid(7, 0, r);
-+            const int max_sub    = r[0];
-+            const bool avx2      = r[1] & (1 << 5);
-+            const bool avx512f   = r[1] & (1 << 16);
-+            const bool avx512bw  = r[1] & (1 << 30);
-+            const bool avx512vl  = r[1] & (1u << 31);
-+            const bool avx512vn  = r[2] & (1 << 11);
-+            bool avxvnni         = false;
-+            if (max_sub >= 1) {
-+                cpuid(7, 1, r);
-+                avxvnni = r[0] & (1 << 4);
-+            }
-+            const bool zmm_state = (xcr0() & 0xE6) == 0xE6;
-+            if (!avx2)
-+                return Isa::scalar;
-+            if (avx512f && avx512bw && avx512vl && avx512vn && zmm_state)
-+                return Isa::avx512vnni;
-+            if (avxvnni)
-+                return Isa::avxvnni;
-+            return Isa::avx2;
-+        }
-+
-+        SD_TARGET("avx2")
-+        inline int32_t hsum_avx2(__m256i v) {
-+            __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
-+            s         = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
-+            s         = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
-+            return _mm_cvtsi128_si32(s);
-+        }
-+
-+        // maddubs takes |a| as unsigned and moves the sign of a onto w. Each int16 lane holds
-+        // two products of at most 127 * 127, so it cannot saturate for values in [-127, 127]
-+        // (both converters and the activation quantizer clamp to that range).
-+        SD_TARGET("avx2")
-+        void tile_avx2(const int8_t* const* a, const int8_t* const* w, int64_t kv, int32_t* out) {
-+            const __m256i ones = _mm256_set1_epi16(1);
-+            __m256i acc[2][4];
-+            for (auto& row : acc)
-+                for (auto& v : row)
-+                    v = _mm256_setzero_si256();
-+            for (int64_t i = 0; i < kv; i += 32) {
-+                __m256i wv[4];
-+                for (int c = 0; c < 4; ++c)
-+                    wv[c] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[c] + i));
-+                for (int r = 0; r < 2; ++r) {
-+                    const __m256i x  = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a[r] + i));
-+                    const __m256i ax = _mm256_sign_epi8(x, x);
-+                    for (int c = 0; c < 4; ++c) {
-+                        const __m256i p = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(wv[c], x));
-+                        acc[r][c]       = _mm256_add_epi32(acc[r][c], _mm256_madd_epi16(p, ones));
-+                    }
-+                }
-+            }
-+            for (int r = 0; r < 2; ++r)
-+                for (int c = 0; c < 4; ++c)
-+                    out[r * 4 + c] = hsum_avx2(acc[r][c]);
-+        }
-+
-+        SD_TARGET("avx2,avxvnni")
-+        void tile_avxvnni(const int8_t* const* a, const int8_t* const* w, int64_t kv, int32_t* out) {
-+            const __m256i bias = _mm256_set1_epi8(char(0x80));
-+            __m256i acc[2][4];
-+            for (auto& row : acc)
-+                for (auto& v : row)
-+                    v = _mm256_setzero_si256();
-+            for (int64_t i = 0; i < kv; i += 32) {
-+                __m256i wv[4];
-+                for (int c = 0; c < 4; ++c)
-+                    wv[c] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[c] + i));
-+                for (int r = 0; r < 2; ++r) {
-+                    const __m256i x = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a[r] + i)), bias);
-+                    for (int c = 0; c < 4; ++c)
-+                        acc[r][c] = _mm256_dpbusd_avx_epi32(acc[r][c], x, wv[c]);
-+                }
-+            }
-+            for (int r = 0; r < 2; ++r)
-+                for (int c = 0; c < 4; ++c)
-+                    out[r * 4 + c] = hsum_avx2(acc[r][c]);
-+        }
-+
-+        // Zen 4/5 and AVX-512 Intel parts: 64 bytes per step and twice the register file.
-+        SD_TARGET("avx2,avx512f,avx512bw,avx512vl,avx512vnni")
-+        void tile_avx512vnni(const int8_t* const* a, const int8_t* const* w, int64_t kv, int32_t* out) {
-+            const __m512i bias = _mm512_set1_epi8(char(0x80));
-+            __m512i acc[2][4];
-+            for (auto& row : acc)
-+                for (auto& v : row)
-+                    v = _mm512_setzero_si512();
-+            for (int64_t i = 0; i < kv; i += 64) {
-+                __m512i wv[4];
-+                for (int c = 0; c < 4; ++c)
-+                    wv[c] = _mm512_loadu_si512(w[c] + i);
-+                for (int r = 0; r < 2; ++r) {
-+                    const __m512i x = _mm512_xor_si512(_mm512_loadu_si512(a[r] + i), bias);
-+                    for (int c = 0; c < 4; ++c)
-+                        acc[r][c] = _mm512_dpbusd_epi32(acc[r][c], x, wv[c]);
-+                }
-+            }
-+            for (int r = 0; r < 2; ++r)
-+                for (int c = 0; c < 4; ++c)
-+                    out[r * 4 + c] = _mm512_reduce_add_epi32(acc[r][c]);
-+        }
-+
-+        // Same arithmetic, in the same order, as the scalar butterfly below, so results are bit-exact.
-+        SD_TARGET("avx2")
-+        inline void butterfly4(__m128& a, __m128& b, __m128& c, __m128& d) {
-+            const __m128 na = _mm_xor_ps(a, _mm_set1_ps(-0.f));
-+            const __m128 o0 = _mm_sub_ps(_mm_add_ps(_mm_add_ps(a, b), c), d);
-+            const __m128 o1 = _mm_add_ps(_mm_sub_ps(_mm_add_ps(a, b), c), d);
-+            const __m128 o2 = _mm_add_ps(_mm_add_ps(_mm_sub_ps(a, b), c), d);
-+            const __m128 o3 = _mm_add_ps(_mm_add_ps(_mm_add_ps(na, b), c), d);
-+            a = o0, b = o1, c = o2, d = o3;
-+        }
-+
-+        SD_TARGET("avx2")
-+        inline void butterfly8(__m256& a, __m256& b, __m256& c, __m256& d) {
-+            const __m256 na = _mm256_xor_ps(a, _mm256_set1_ps(-0.f));
-+            const __m256 o0 = _mm256_sub_ps(_mm256_add_ps(_mm256_add_ps(a, b), c), d);
-+            const __m256 o1 = _mm256_add_ps(_mm256_sub_ps(_mm256_add_ps(a, b), c), d);
-+            const __m256 o2 = _mm256_add_ps(_mm256_add_ps(_mm256_sub_ps(a, b), c), d);
-+            const __m256 o3 = _mm256_add_ps(_mm256_add_ps(_mm256_add_ps(na, b), c), d);
-+            a = o0, b = o1, c = o2, d = o3;
-+        }
-+
-+        // Rotates each group of `group` (16, 64 or 256) values in place. Strides 1 and 4 stay inside
-+        // blocks of 16, done as a 4x4 transpose; larger strides are plain 8-wide loops.
-+        SD_TARGET("avx2")
-+        void rotate_avx2(float* v, int64_t k, int group) {
-+            const __m256 scale = _mm256_set1_ps(1.f / std::sqrt(static_cast<float>(group)));
-+            for (int64_t i = 0; i < k; i += 8)
-+                _mm256_storeu_ps(v + i, _mm256_mul_ps(_mm256_loadu_ps(v + i), scale));
-+            for (int64_t base = 0; base < k; base += 16) {
-+                __m128 r0 = _mm_loadu_ps(v + base), r1 = _mm_loadu_ps(v + base + 4);
-+                __m128 r2 = _mm_loadu_ps(v + base + 8), r3 = _mm_loadu_ps(v + base + 12);
-+                _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
-+                butterfly4(r0, r1, r2, r3);
-+                _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
-+                butterfly4(r0, r1, r2, r3);
-+                _mm_storeu_ps(v + base, r0), _mm_storeu_ps(v + base + 4, r1);
-+                _mm_storeu_ps(v + base + 8, r2), _mm_storeu_ps(v + base + 12, r3);
-+            }
-+            for (int stride = 16; stride < group; stride *= 4)
-+                for (int64_t base = 0; base < k; base += 4 * stride)
-+                    for (int j = 0; j < stride; j += 8) {
-+                        float* p  = v + base + j;
-+                        __m256 a = _mm256_loadu_ps(p), b = _mm256_loadu_ps(p + stride);
-+                        __m256 c = _mm256_loadu_ps(p + 2 * stride), d = _mm256_loadu_ps(p + 3 * stride);
-+                        butterfly8(a, b, c, d);
-+                        _mm256_storeu_ps(p, a), _mm256_storeu_ps(p + stride, b);
-+                        _mm256_storeu_ps(p + 2 * stride, c), _mm256_storeu_ps(p + 3 * stride, d);
-+                    }
-+        }
-+
-+        SD_TARGET("avx2")
-+        float amax_avx2(const float* v, int64_t k) {
-+            const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
-+            __m256 m              = _mm256_setzero_ps();
-+            int64_t i             = 0;
-+            for (; i + 8 <= k; i += 8)
-+                m = _mm256_max_ps(m, _mm256_and_ps(_mm256_loadu_ps(v + i), abs_mask));
-+            alignas(32) float lanes[8];
-+            _mm256_store_ps(lanes, m);
-+            float r = 0.f;
-+            for (float x : lanes)
-+                r = std::max(r, x);
-+            for (; i < k; ++i)
-+                r = std::max(r, std::fabs(v[i]));
-+            return r;
-+        }
-+
-+        // cvtps rounds to nearest even like lrintf in the default rounding mode.
-+        SD_TARGET("avx2")
-+        void quantize_avx2(const float* v, int64_t k, float inverse, int8_t* dst) {
-+            const __m256 inv   = _mm256_set1_ps(inverse);
-+            const __m256i lo   = _mm256_set1_epi32(-127), hi = _mm256_set1_epi32(127);
-+            const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-+            int64_t i          = 0;
-+            for (; i + 32 <= k; i += 32) {
-+                __m256i q[4];
-+                for (int j = 0; j < 4; ++j)
-+                    q[j] = _mm256_min_epi32(hi, _mm256_max_epi32(lo, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(v + i + 8 * j), inv))));
-+                const __m256i p = _mm256_packs_epi16(_mm256_packs_epi32(q[0], q[1]), _mm256_packs_epi32(q[2], q[3]));
-+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_permutevar8x32_epi32(p, perm));
-+            }
-+            for (; i < k; ++i)
-+                dst[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lrintf(v[i] * inverse))));
-+        }
-+#endif
-+
-+        struct Kernel {
-+            Isa isa;
-+            TileFn tile;
-+            bool biased;
-+            int64_t step;  // kv is a multiple of this
-+        };
-+
-+        Kernel make_kernel(Isa isa) {
-+            switch (isa) {
-+#ifdef SD_I8_X86
-+                case Isa::avxvnni:
-+                    return {isa, tile_avxvnni, true, 32};
-+                case Isa::avx512vnni:
-+                    return {isa, tile_avx512vnni, true, 64};
-+                case Isa::avx2:
-+                    return {isa, tile_avx2, false, 32};
-+#endif
-+                default:
-+                    return {Isa::scalar, nullptr, false, 1};
-+            }
-+        }
-+
-+        // SD_CPU_I8_ISA=scalar|avx2|avx512vnni|avxvnni selects a lower level than the detected one
-+        // (or the same); unsupported requests are ignored.
-+        Kernel select_kernel() {
-+            Isa isa = Isa::scalar;
-+#ifdef SD_I8_X86
-+            isa = detect_isa();
-+#endif
-+            if (const char* forced = std::getenv("SD_CPU_I8_ISA")) {
-+                const Isa wanted = !std::strcmp(forced, "avxvnni")      ? Isa::avxvnni
-+                                   : !std::strcmp(forced, "avx512vnni") ? Isa::avx512vnni
-+                                   : !std::strcmp(forced, "avx2")       ? Isa::avx2
-+                                                                        : Isa::scalar;
-+                if (wanted == Isa::scalar || wanted == isa || (wanted == Isa::avx2 && isa != Isa::scalar))
-+                    isa = wanted;
-+            }
-+            return make_kernel(isa);
-+        }
-+
-+        const Kernel& kernel() {
-+            static const Kernel k = select_kernel();
-+            return k;
-+        }
-+
-+        int32_t dot_scalar(const int8_t* a, const int8_t* w, int64_t k) {
-+            int32_t sum = 0;
-+            for (int64_t i = 0; i < k; ++i)
-+                sum += int32_t(a[i]) * int32_t(w[i]);
-+            return sum;
-+        }
-+
-+        struct NibbleTable {
-+            int8_t pair[256][2];
-+            NibbleTable() {
-+                for (int b = 0; b < 256; ++b) {
-+                    pair[b][0] = int8_t(((b & 15) ^ 8) - 8);
-+                    pair[b][1] = int8_t(((b >> 4) ^ 8) - 8);
-+                }
-+            }
-+        };
-+
-+        void decode_w4_row(const uint8_t* packed, int64_t k, int8_t* dst) {
-+            static const NibbleTable table;
-+            for (int64_t i = 0; i < k / 2; ++i)
-+                std::memcpy(dst + 2 * i, table.pair[packed[i]], 2);
-+        }
-+
-+        void rotate_scalar(float* v, int64_t k, int group) {
-+            if (group <= 1)
-+                return;
-+            const float scale = 1.f / std::sqrt(static_cast<float>(group));
-+            for (int64_t i = 0; i < k; ++i)
-+                v[i] *= scale;
-+            for (int stride = 1; stride < group; stride *= 4)
-+                for (int64_t base = 0; base < k; base += 4 * stride)
-+                    for (int j = 0; j < stride; ++j) {
-+                        const int64_t i = base + j;
-+                        const float a = v[i], b = v[i + stride], c = v[i + 2 * stride], d = v[i + 3 * stride];
-+                        v[i]              = a + b + c - d;
-+                        v[i + stride]     = a + b - c + d;
-+                        v[i + 2 * stride] = a - b + c + d;
-+                        v[i + 3 * stride] = -a + b + c + d;
-+                    }
-+        }
-+
-+        constexpr int64_t kRowBlock = 128;
-+        constexpr int64_t kColBlock = 16;
-+
 +    }
 +
-+    const char* i8_gemm_isa_name() {
-+        switch (kernel().isa) {
-+            case Isa::avxvnni:
-+                return "avx-vnni";
-+            case Isa::avx512vnni:
-+                return "avx512-vnni";
-+            case Isa::avx2:
-+                return "avx2";
++    SD_TARGET("xsave")
++    static bool os_saves_ymm() {
++        constexpr uint64_t xmm_ymm_state = 0x6;
++        return (_xgetbv(0) & xmm_ymm_state) == xmm_ymm_state;
++    }
++
++    static SIMDLevel detect_simd_level() {
++        constexpr int osxsave_ecx = 1 << 27, avx2_ebx = 1 << 5, avx_vnni_eax = 1 << 4;
++        int regs[4];
++        cpuid(0, 0, regs);
++        if (regs[0] < 7)
++            return SIMDLevel::NONE;
++        cpuid(1, 0, regs);
++        if (!(regs[2] & osxsave_ecx) || !os_saves_ymm())
++            return SIMDLevel::NONE;
++        cpuid(7, 0, regs);
++        if (!(regs[1] & avx2_ebx))
++            return SIMDLevel::NONE;
++        if (regs[0] >= 1) {
++            cpuid(7, 1, regs);
++            if (regs[0] & avx_vnni_eax)
++                return SIMDLevel::AVX_VNNI;
++        }
++        return SIMDLevel::AVX2;
++    }
++
++    static SIMDLevel simd_level() {
++        static const SIMDLevel level = detect_simd_level();
++        return level;
++    }
++
++    SD_TARGET("avx2")
++    static inline int32_t horizontal_sum(__m256i v) {
++        __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
++        sum         = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, _MM_SHUFFLE(1, 0, 3, 2)));
++        sum         = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, _MM_SHUFFLE(2, 3, 0, 1)));
++        return _mm_cvtsi128_si32(sum);
++    }
++
++    SD_TARGET("avx2")
++    static inline __m256i load_i8_as_i16(const int8_t* src) {
++        return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src)));
++    }
++
++    // Widening to int16 keeps every product exact, also when x and w are both -128.
++    SD_TARGET("avx2")
++    static void tile_avx2(const int8_t* const* x, const int8_t* const* w, int64_t k, int32_t* sums) {
++        __m256i acc[tile_input_rows][tile_weight_rows];
++        for (auto& row : acc)
++            for (auto& v : row)
++                v = _mm256_setzero_si256();
++        for (int64_t i = 0; i < k; i += sizeof(__m128i)) {
++            __m256i xv[tile_input_rows];
++            for (int r = 0; r < tile_input_rows; ++r)
++                xv[r] = load_i8_as_i16(x[r] + i);
++            for (int c = 0; c < tile_weight_rows; ++c) {
++                const __m256i wv = load_i8_as_i16(w[c] + i);
++                for (int r = 0; r < tile_input_rows; ++r)
++                    acc[r][c] = _mm256_add_epi32(acc[r][c], _mm256_madd_epi16(xv[r], wv));
++            }
++        }
++        for (int r = 0; r < tile_input_rows; ++r)
++            for (int c = 0; c < tile_weight_rows; ++c)
++                sums[r * tile_weight_rows + c] = horizontal_sum(acc[r][c]);
++    }
++
++#if SD_I8_AVX_VNNI
++    // dpbusd needs an unsigned operand: flipping the top bit adds 128 (-INT8_MIN) to x.
++    SD_TARGET("avx2,avxvnni")
++    static void tile_avx_vnni(const int8_t* const* x, const int8_t* const* w, int64_t k, int32_t* sums) {
++        const __m256i top_bit = _mm256_set1_epi8(INT8_MIN);
++        __m256i acc[tile_input_rows][tile_weight_rows];
++        for (auto& row : acc)
++            for (auto& v : row)
++                v = _mm256_setzero_si256();
++        for (int64_t i = 0; i < k; i += sizeof(__m256i)) {
++            for (int r = 0; r < tile_input_rows; ++r) {
++                const __m256i xv = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[r] + i)), top_bit);
++                for (int c = 0; c < tile_weight_rows; ++c)
++                    acc[r][c] = _mm256_dpbusd_avx_epi32(acc[r][c], xv, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[c] + i)));
++            }
++        }
++        for (int r = 0; r < tile_input_rows; ++r)
++            for (int c = 0; c < tile_weight_rows; ++c)
++                sums[r * tile_weight_rows + c] = horizontal_sum(acc[r][c]);
++    }
++#endif
++
++    SD_TARGET("avx2")
++    static inline void butterfly(__m128& a, __m128& b, __m128& c, __m128& d) {
++        const __m128 minus_a = _mm_xor_ps(a, _mm_set1_ps(-0.f));
++        const __m128 out_a   = _mm_sub_ps(_mm_add_ps(_mm_add_ps(a, b), c), d);
++        const __m128 out_b   = _mm_add_ps(_mm_sub_ps(_mm_add_ps(a, b), c), d);
++        const __m128 out_c   = _mm_add_ps(_mm_add_ps(_mm_sub_ps(a, b), c), d);
++        const __m128 out_d   = _mm_add_ps(_mm_add_ps(_mm_add_ps(minus_a, b), c), d);
++        a = out_a, b = out_b, c = out_c, d = out_d;
++    }
++
++    SD_TARGET("avx2")
++    static inline void butterfly(__m256& a, __m256& b, __m256& c, __m256& d) {
++        const __m256 minus_a = _mm256_xor_ps(a, _mm256_set1_ps(-0.f));
++        const __m256 out_a   = _mm256_sub_ps(_mm256_add_ps(_mm256_add_ps(a, b), c), d);
++        const __m256 out_b   = _mm256_add_ps(_mm256_sub_ps(_mm256_add_ps(a, b), c), d);
++        const __m256 out_c   = _mm256_add_ps(_mm256_add_ps(_mm256_sub_ps(a, b), c), d);
++        const __m256 out_d   = _mm256_add_ps(_mm256_add_ps(_mm256_add_ps(minus_a, b), c), d);
++        a = out_a, b = out_b, c = out_c, d = out_d;
++    }
++
++    // Strides 1 and 4 of the rotation mix values inside one 4x4 square.
++    static constexpr int rotate_square = 16;
++
++    // Same operations in the same order as sd_ggml_rotate_convrot, so the result is bit-identical.
++    SD_TARGET("avx2")
++    static void rotate_avx2(float* values, int64_t k, int group) {
++        constexpr int lanes = sizeof(__m256) / sizeof(float);
++        const __m256 scale  = _mm256_set1_ps(1.f / std::sqrt(static_cast<float>(group)));
++        for (int64_t i = 0; i < k; i += lanes)
++            _mm256_storeu_ps(values + i, _mm256_mul_ps(_mm256_loadu_ps(values + i), scale));
++        for (int64_t base = 0; base < k; base += rotate_square) {
++            __m128 a = _mm_loadu_ps(values + base), b = _mm_loadu_ps(values + base + 4);
++            __m128 c = _mm_loadu_ps(values + base + 8), d = _mm_loadu_ps(values + base + 12);
++            _MM_TRANSPOSE4_PS(a, b, c, d);
++            butterfly(a, b, c, d);
++            _MM_TRANSPOSE4_PS(a, b, c, d);
++            butterfly(a, b, c, d);
++            _mm_storeu_ps(values + base, a);
++            _mm_storeu_ps(values + base + 4, b);
++            _mm_storeu_ps(values + base + 8, c);
++            _mm_storeu_ps(values + base + 12, d);
++        }
++        for (int stride = rotate_square; stride < group; stride *= 4) {
++            for (int64_t base = 0; base < k; base += 4 * stride) {
++                for (int j = 0; j < stride; j += lanes) {
++                    float* p = values + base + j;
++                    __m256 a = _mm256_loadu_ps(p), b = _mm256_loadu_ps(p + stride);
++                    __m256 c = _mm256_loadu_ps(p + 2 * stride), d = _mm256_loadu_ps(p + 3 * stride);
++                    butterfly(a, b, c, d);
++                    _mm256_storeu_ps(p, a);
++                    _mm256_storeu_ps(p + stride, b);
++                    _mm256_storeu_ps(p + 2 * stride, c);
++                    _mm256_storeu_ps(p + 3 * stride, d);
++                }
++            }
++        }
++    }
++
++    // Returns how many leading values were processed.
++    SD_TARGET("avx2")
++    static int64_t max_abs_avx2(const float* values, int64_t k, float* maximum) {
++        constexpr int lanes  = sizeof(__m256) / sizeof(float);
++        const __m256 no_sign = _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MAX));
++        __m256 result        = _mm256_setzero_ps();
++        int64_t i            = 0;
++        for (; i + lanes <= k; i += lanes)
++            result = _mm256_max_ps(_mm256_and_ps(_mm256_loadu_ps(values + i), no_sign), result);  // a NaN is skipped, as by std::max
++        float lane_max[lanes];
++        _mm256_storeu_ps(lane_max, result);
++        *maximum = *std::max_element(lane_max, lane_max + lanes);
++        return i;
++    }
++
++    // Returns how many leading values were processed. cvtps rounds like lrintf.
++    SD_TARGET("avx2")
++    static int64_t quantize_avx2(const float* values, int64_t k, float inverse, int8_t* dst) {
++        constexpr int lanes = sizeof(__m256) / sizeof(float);
++        const __m256 scale  = _mm256_set1_ps(inverse);
++        const __m256i low = _mm256_set1_epi32(-127), high = _mm256_set1_epi32(127);
++        const __m256i lane_order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);  // packs works within 128-bit halves
++        int64_t i                = 0;
++        for (; i + int64_t(sizeof(__m256i)) <= k; i += sizeof(__m256i)) {
++            __m256i q[4];
++            for (int j = 0; j < 4; ++j) {
++                q[j] = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(values + i + lanes * j), scale));
++                q[j] = _mm256_min_epi32(high, _mm256_max_epi32(low, q[j]));
++            }
++            const __m256i packed = _mm256_packs_epi16(_mm256_packs_epi32(q[0], q[1]), _mm256_packs_epi32(q[2], q[3]));
++            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_permutevar8x32_epi32(packed, lane_order));
++        }
++        return i;
++    }
++#endif
++
++    static TileKernel select_tile_kernel() {
++#ifdef SD_I8_X86
++        switch (simd_level()) {
++            case SIMDLevel::AVX_VNNI:
++#if SD_I8_AVX_VNNI
++                return {tile_avx_vnni, sizeof(__m256i), -INT8_MIN};
++#endif
++            case SIMDLevel::AVX2:
++                return {tile_avx2, sizeof(__m128i), 0};
 +            default:
-+                return "scalar";
++                break;
 +        }
++#endif
++        return {nullptr, 0, 0};
 +    }
 +
-+    void i8_quantize_row(const float* src, int64_t k, int group, int8_t* dst, float* scale_out) {
-+        thread_local std::vector<float> buffer;
-+        buffer.resize(size_t(k));
-+        float* v = buffer.data();
-+        std::memcpy(v, src, size_t(k) * sizeof(float));
-+        const bool simd = kernel().isa != Isa::scalar;
-+        // group 0 = no rotation; group 1 is the identity.
-+#ifdef SD_I8_X86
-+        if (simd && group >= 16 && k % group == 0)
-+            rotate_avx2(v, k, group);
-+        else
-+#endif
-+            if (group > 1)
-+            for (int64_t base = 0; base < k; base += group)
-+                rotate_scalar(v + base, group, group);
-+        float amax = 0.f;
-+#ifdef SD_I8_X86
-+        if (simd)
-+            amax = amax_avx2(v, k);
-+        else
-+#endif
-+            for (int64_t i = 0; i < k; ++i)
-+                amax = std::max(amax, std::fabs(v[i]));
-+        const float scale = amax / 127.f, inverse = scale == 0.f ? 0.f : 1.f / scale;
-+        *scale_out        = scale;
-+        if (scale == 0.f) {
-+            std::memset(dst, 0, size_t(k));
-+            return;
-+        }
-+#ifdef SD_I8_X86
-+        if (simd) {
-+            quantize_avx2(v, k, inverse, dst);
-+            return;
-+        }
-+#endif
++    // Unsigned, so that an overflow wraps instead of being undefined.
++    static uint32_t dot(const int8_t* x, const int8_t* w, int64_t k) {
++        uint32_t sum = 0;
 +        for (int64_t i = 0; i < k; ++i)
-+            dst[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lrintf(v[i] * inverse))));
++            sum += uint32_t(int32_t(x[i]) * int32_t(w[i]));
++        return sum;
 +    }
 +
-+    // Work is split into (row block, column block) tasks, row blocks outermost, so all threads
-+    // share one block of activations in cache while each streams its own weight rows.
-+    void i8_gemm(const I8GemmArgs& g, int ith, int nth) {
-+        const Kernel& kern       = kernel();
-+        const int64_t k          = g.k;
-+        const int64_t kv         = kern.tile ? k / kern.step * kern.step : 0;
-+        const int64_t row_blocks = (g.rows + kRowBlock - 1) / kRowBlock;
-+        const int64_t col_blocks = (g.n + kColBlock - 1) / kColBlock;
-+        thread_local std::vector<int8_t> decoded;
-+        if (g.w4)
-+            decoded.resize(size_t(kColBlock * k));
-+        const int8_t* columns[kColBlock];
-+        int32_t weight_sum[kColBlock];
-+        for (int64_t task = ith; task < row_blocks * col_blocks; task += nth) {
-+            const int64_t r0 = task / col_blocks * kRowBlock, r1 = std::min(g.rows, r0 + kRowBlock);
-+            const int64_t c0 = task % col_blocks * kColBlock, c1 = std::min(g.n, c0 + kColBlock);
-+            for (int64_t c = c0; c < c1; ++c) {
-+                const int64_t j = c - c0;
-+                if (g.w4) {
-+                    decode_w4_row(static_cast<const uint8_t*>(g.w) + c * (k / 2), k, decoded.data() + j * k);
-+                    columns[j] = decoded.data() + j * k;
++    static void unpack_w4(const uint8_t* packed, int64_t k, int8_t* dst) {
++        for (int64_t i = 0; i < k / 2; ++i) {
++            dst[2 * i]     = static_cast<int8_t>(((packed[i] & 15) ^ 8) - 8);
++            dst[2 * i + 1] = static_cast<int8_t>(((packed[i] >> 4) ^ 8) - 8);
++        }
++    }
++
++    void i8_quantize_row(const float* src, int64_t k, int group, int8_t* dst, float* scale) {
++        thread_local std::vector<float> rotated;
++        const float* values = src;
++#ifdef SD_I8_X86
++        const bool avx2 = simd_level() != SIMDLevel::NONE;
++#endif
++        if (group > 1) {
++            rotated.assign(src, src + k);
++#ifdef SD_I8_X86
++            if (avx2 && group >= rotate_square)
++                rotate_avx2(rotated.data(), k, group);
++            else
++#endif
++                sd_ggml_rotate_convrot(rotated.data(), k, group);
++            values = rotated.data();
++        }
++
++        float maximum = 0.f;
++        int64_t i     = 0;
++#ifdef SD_I8_X86
++        if (avx2)
++            i = max_abs_avx2(values, k, &maximum);
++#endif
++        for (; i < k; ++i)
++            maximum = std::max(maximum, std::fabs(values[i]));
++        *scale = maximum / 127.f;
++        if (*scale == 0.f) {
++            std::memset(dst, 0, k);
++            return;
++        }
++
++        const float inverse = 1.f / *scale;
++        i                   = 0;
++#ifdef SD_I8_X86
++        if (avx2)
++            i = quantize_avx2(values, k, inverse, dst);
++#endif
++        for (; i < k; ++i)
++            dst[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lrintf(values[i] * inverse))));
++    }
++
++    void i8_gemm(const I8GemmArgs& args, int ith, int nth) {
++        static const TileKernel kernel = select_tile_kernel();
++        thread_local std::vector<int8_t> unpacked;
++
++        const int64_t k             = args.k;
++        const int64_t k_tiled       = kernel.run ? k / kernel.step * kernel.step : 0;
++        const int64_t input_blocks  = (args.rows + block_input_rows - 1) / block_input_rows;
++        const int64_t weight_blocks = (args.n + block_weight_rows - 1) / block_weight_rows;
++        if (args.packed_w4)
++            unpacked.resize(block_weight_rows * k);
++
++        for (int64_t block = ith; block < input_blocks * weight_blocks; block += nth) {
++            const int64_t row_begin = block / weight_blocks * block_input_rows;
++            const int64_t row_end   = std::min(args.rows, row_begin + block_input_rows);
++            const int64_t col_begin = block % weight_blocks * block_weight_rows;
++            const int64_t col_end   = std::min(args.n, col_begin + block_weight_rows);
++
++            const int8_t* weights[block_weight_rows];
++            uint32_t shift_sums[block_weight_rows] = {};
++            for (int64_t col = col_begin; col < col_end; ++col) {
++                const int64_t j = col - col_begin;
++                if (args.packed_w4) {
++                    unpack_w4(static_cast<const uint8_t*>(args.weight) + col * (k / 2), k, unpacked.data() + j * k);
++                    weights[j] = unpacked.data() + j * k;
 +                } else {
-+                    columns[j] = static_cast<const int8_t*>(g.w) + c * k;
++                    weights[j] = static_cast<const int8_t*>(args.weight) + col * k;
 +                }
-+                weight_sum[j] = 0;
-+                if (kern.biased)
-+                    for (int64_t i = 0; i < kv; ++i)
-+                        weight_sum[j] += columns[j][i];
++                if (kernel.input_shift) {
++                    uint32_t weight_sum = 0;
++                    for (int64_t i = 0; i < k_tiled; ++i)
++                        weight_sum += uint32_t(int32_t(weights[j][i]));
++                    shift_sums[j] = uint32_t(kernel.input_shift) * weight_sum;
++                }
 +            }
-+            for (int64_t c = c0; c < c1; c += 4) {
-+                const int64_t nc = std::min<int64_t>(4, c1 - c);
-+                const int8_t* w[4];
-+                for (int j = 0; j < 4; ++j)
-+                    w[j] = columns[c - c0 + std::min<int64_t>(j, nc - 1)];
-+                for (int64_t r = r0; r < r1; r += 2) {
-+                    const int64_t nr = std::min<int64_t>(2, r1 - r);
-+                    const int8_t* a[2] = {g.a + r * k, g.a + (r + nr - 1) * k};
-+                    int32_t sums[8]    = {};
-+                    if (kv)
-+                        kern.tile(a, w, kv, sums);
-+                    for (int64_t rr = 0; rr < nr; ++rr) {
-+                        const float row_scale = g.a_scale[r + rr];
-+                        float* out            = g.out + (r + rr) * g.n;
-+                        for (int64_t cc = 0; cc < nc; ++cc) {
-+                            const int64_t col = c + cc;
-+                            int32_t sum       = sums[rr * 4 + cc] + dot_scalar(a[rr] + kv, w[cc] + kv, k - kv);
-+                            if (kern.biased)
-+                                sum -= 128 * weight_sum[col - c0];
-+                            float value = float(sum) * row_scale;
-+                            if (g.w_scale)
-+                                value *= g.w_scale[col];
-+                            if (g.bias)
-+                                value += g.bias[col];
-+                            out[col] = value;
++
++            for (int64_t col = col_begin; col < col_end; col += tile_weight_rows) {
++                // A tile at the edge repeats its last row; the repeated sums are not used.
++                const int64_t tile_cols = std::min<int64_t>(tile_weight_rows, col_end - col);
++                const int8_t* w[tile_weight_rows];
++                for (int64_t j = 0; j < tile_weight_rows; ++j)
++                    w[j] = weights[col - col_begin + std::min(j, tile_cols - 1)];
++                for (int64_t row = row_begin; row < row_end; row += tile_input_rows) {
++                    const int64_t tile_rows = std::min<int64_t>(tile_input_rows, row_end - row);
++                    const int8_t* x[tile_input_rows];
++                    for (int64_t j = 0; j < tile_input_rows; ++j)
++                        x[j] = args.input + (row + std::min(j, tile_rows - 1)) * k;
++                    int32_t sums[tile_input_rows * tile_weight_rows] = {};
++                    if (k_tiled)
++                        kernel.run(x, w, k_tiled, sums);
++
++                    for (int64_t r = 0; r < tile_rows; ++r) {
++                        for (int64_t c = 0; c < tile_cols; ++c) {
++                            const uint32_t sum = uint32_t(sums[r * tile_weight_rows + c]) - shift_sums[col - col_begin + c] +
++                                                 dot(x[r] + k_tiled, w[c] + k_tiled, k - k_tiled);
++                            int32_t signed_sum;
++                            std::memcpy(&signed_sum, &sum, sizeof(sum));
++                            float value = float(signed_sum) * args.input_scale[row + r];
++                            if (args.weight_scale)
++                                value *= args.weight_scale[col + c];
++                            if (args.bias)
++                                value += args.bias[col + c];
++                            args.output[(row + r) * args.n + col + c] = value;
 +                        }
 +                    }
 +                }
@@ -580,12 +468,13 @@ index 0000000..2e703f2
 +    }
 +
 +}
++#endif
 diff --git a/src/core/cpu/int8_gemm.h b/src/core/cpu/int8_gemm.h
 new file mode 100644
-index 0000000..d3475b4
+index 00000000..6ebcbf22
 --- /dev/null
 +++ b/src/core/cpu/int8_gemm.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,29 @@
 +#ifndef __SD_CORE_CPU_INT8_GEMM_H__
 +#define __SD_CORE_CPU_INT8_GEMM_H__
 +
@@ -594,143 +483,42 @@ index 0000000..d3475b4
 +namespace sd_cpu {
 +
 +    struct I8GemmArgs {
-+        const int8_t* a;       // [rows, k] quantized activations
-+        const float* a_scale;  // [rows]
-+        const void* w;         // [n, k] int8, or [n, k / 2] signed nibbles (low first) when w4
-+        bool w4;
-+        const float* w_scale;  // [n] or null
-+        const float* bias;     // [n] or null
++        const int8_t* input;        // [rows, k], values in [-127, 127]
++        const float* input_scale;   // [rows]
++        const void* weight;         // [n, k] int8, or [n, k / 2] signed nibbles (low first) when packed_w4
++        const float* weight_scale;  // [n] or null
++        const float* bias;          // [n] or null
++        bool packed_w4;
 +        int64_t rows;
 +        int64_t n;
 +        int64_t k;
-+        float* out;            // [rows, n]
++        float* output;  // [rows, n]
 +    };
 +
-+    // out = (a . w^T) * a_scale[row] * w_scale[col] + bias[col], computed exactly in int32.
-+    // Called from every worker thread of a ggml_ext_cpu_parallel_v1 job.
++    // output = (input . weight^T) * input_scale * weight_scale + bias. The integer sums are exact on every code path.
 +    void i8_gemm(const I8GemmArgs& args, int ith, int nth);
 +
-+    const char* i8_gemm_isa_name();
-+
-+    // Rotates one row by convrot groups (0 = none) and quantizes it to int8 with a per-row scale
-+    // amax / 127. Bit-exact with sd.cpp's scalar reference.
++    // Applies the ConvRot rotation (group 0: none) and quantizes the row to [-127, 127] with its own scale.
 +    void i8_quantize_row(const float* src, int64_t k, int group, int8_t* dst, float* scale);
 +
 +}
 +
 +#endif
-diff --git a/src/core/cpu/op_profile.cpp b/src/core/cpu/op_profile.cpp
-new file mode 100644
-index 0000000..8b77f2f
---- /dev/null
-+++ b/src/core/cpu/op_profile.cpp
-@@ -0,0 +1,63 @@
-+// Development-only timing of sd.cpp's own CPU kernels (not part of the release patch).
-+// SD_PROFILE_OPS=1 prints, at exit, the wall time spent in each kernel phase.
-+#include "core/cpu/op_profile.h"
-+
-+#include <algorithm>
-+#include <cstdio>
-+#include <cstdlib>
-+#include <map>
-+#include <mutex>
-+#include <string>
-+#include <vector>
-+
-+namespace sd_cpu {
-+
-+    namespace {
-+        struct Stat {
-+            double seconds = 0;
-+            int64_t count  = 0;
-+        };
-+        std::mutex mutex;
-+        std::map<std::string, Stat>& stats() {
-+            static std::map<std::string, Stat> s;
-+            return s;
-+        }
-+
-+        void report() {
-+            std::vector<std::pair<std::string, Stat>> rows(stats().begin(), stats().end());
-+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.seconds > b.second.seconds; });
-+            std::fprintf(stderr, "\n[op profile] %-22s %10s %8s\n", "kernel", "seconds", "calls");
-+            for (const auto& r : rows)
-+                std::fprintf(stderr, "[op profile] %-22s %10.2f %8lld\n", r.first.c_str(), r.second.seconds, (long long)r.second.count);
-+        }
-+
-+        bool init() {
-+            const char* v = std::getenv("SD_PROFILE_OPS");
-+            const bool on = v && *v && *v != '0';
-+            if (on)
-+                std::atexit(report);
-+            return on;
-+        }
-+    }
-+
-+    bool op_profile_enabled() {
-+        static const bool on = init();
-+        return on;
-+    }
-+
-+    OpTimer::OpTimer(const char* key) : key_(op_profile_enabled() ? key : nullptr) {
-+        if (key_)
-+            start_ = std::chrono::steady_clock::now();
-+    }
-+
-+    OpTimer::~OpTimer() {
-+        if (!key_)
-+            return;
-+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
-+        std::lock_guard<std::mutex> lock(mutex);
-+        auto& st = stats()[key_];
-+        st.seconds += s;
-+        st.count++;
-+    }
-+
-+}
-diff --git a/src/core/cpu/op_profile.h b/src/core/cpu/op_profile.h
-new file mode 100644
-index 0000000..5c22359
---- /dev/null
-+++ b/src/core/cpu/op_profile.h
-@@ -0,0 +1,23 @@
-+#ifndef __SD_CORE_CPU_OP_PROFILE_H__
-+#define __SD_CORE_CPU_OP_PROFILE_H__
-+
-+#include <chrono>
-+
-+namespace sd_cpu {
-+
-+    bool op_profile_enabled();
-+
-+    // Adds the scope's wall time to `key` when SD_PROFILE_OPS is set; otherwise does nothing.
-+    class OpTimer {
-+    public:
-+        explicit OpTimer(const char* key);
-+        ~OpTimer();
-+
-+    private:
-+        const char* key_;
-+        std::chrono::steady_clock::time_point start_;
-+    };
-+
-+}
-+
-+#endif
 diff --git a/src/core/cpu/w4.cpp b/src/core/cpu/w4.cpp
-index 5f22f6a..64d2b4a 100644
+index 5f22f6aa..085804a0 100644
 --- a/src/core/cpu/w4.cpp
 +++ b/src/core/cpu/w4.cpp
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,4 @@
 +#include "core/cpu/int8_gemm.h"
-+#include "core/cpu/op_profile.h"
  #include "core/cpu/registration.h"
  #include "core/ggml_extensions.h"
  
-@@ -14,25 +16,20 @@ namespace sd_cpu {
+@@ -12,27 +13,22 @@ namespace sd_cpu {
+     };
+ 
      static void multiply_w4(ggml_tensor*, int ith, int nth, void* data) {
-         auto& e         = *static_cast<W4Execution*>(data);
-         const auto& op  = e.op;
+-        auto& e         = *static_cast<W4Execution*>(data);
+-        const auto& op  = e.op;
 -        const int64_t k = op.input->ne[0], n = op.weight->ne[1];
 -        const auto* w    = static_cast<const uint8_t*>(op.weight->data);
 -        const auto* x    = static_cast<const int8_t*>(op.input->data);
@@ -750,28 +538,22 @@ index 5f22f6a..64d2b4a 100644
 -            const float value = float(signed_sum) * xs[row] * ws[col];
 -            e.output[index]   = value + (bias ? bias[col] : 0.f);
 -        }
-+        const int64_t k = op.input->ne[0];
-+        const auto* x   = static_cast<const int8_t*>(op.input->data);
-+        I8GemmArgs g    = {};
-+        g.a             = x;
-+        g.a_scale       = reinterpret_cast<const float*>(x + k * ((e.rows + 3) / 4 * 4));
-+        g.w             = op.weight->data;
-+        g.w4            = true;
-+        g.w_scale       = static_cast<const float*>(op.weight_scale->data);
-+        g.bias          = op.bias ? static_cast<const float*>(op.bias->data) : nullptr;
-+        g.rows          = e.rows;
-+        g.n             = op.weight->ne[1];
-+        g.k             = k;
-+        g.out           = e.output;
-+        i8_gemm(g, ith, nth);
++        const auto& e     = *static_cast<W4Execution*>(data);
++        const auto& op    = e.op;
++        const int64_t k   = op.input->ne[0];
++        const auto* input = static_cast<const int8_t*>(op.input->data);
++        I8GemmArgs args   = {};
++        args.input        = input;
++        args.input_scale  = reinterpret_cast<const float*>(input + k * ((e.rows + 3) / 4 * 4));
++        args.weight       = op.weight->data;
++        args.weight_scale = static_cast<const float*>(op.weight_scale->data);
++        args.bias         = op.bias ? static_cast<const float*>(op.bias->data) : nullptr;
++        args.packed_w4    = true;
++        args.rows         = e.rows;
++        args.n            = op.weight->ne[1];
++        args.k            = k;
++        args.output       = e.output;
++        i8_gemm(args, ith, nth);
      }
  
      static bool w4_supports(ggml_backend_dev_t, const ggml_tensor* node, void*) {
-@@ -54,6 +51,7 @@ namespace sd_cpu {
-             return GGML_STATUS_FAILED;
-         e.rows      = ggml_nrows(dst);
-         e.output    = static_cast<float*>(ggml_backend_buffer_get_base(ctx->workspace));
-+        OpTimer timer("w4.multiply");
-         auto status = run(ctx->backend, dst, multiply_w4, &e);
-         if (status == GGML_STATUS_SUCCESS)
-             std::memcpy(dst->data, e.output, ggml_nbytes(dst));

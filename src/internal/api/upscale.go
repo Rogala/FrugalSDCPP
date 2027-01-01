@@ -96,7 +96,7 @@ func (s *Server) upscale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.jobMu.Lock()
-	s.lastJob, s.crashes, s.refs = id, crashes, false
+	s.lastJob, s.halted, s.crashes, s.refs = id, "", crashes, false
 	s.jobMu.Unlock()
 	writeJSON(w, map[string]string{"id": id})
 }

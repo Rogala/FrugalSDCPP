@@ -140,7 +140,14 @@
 <p>SeedVR2 und RelayVSR brauchen ein eigenes VAE in <code>models/vae</code>; es wird von selbst eingesetzt. Die Details, die sie hinzufügen, sind erfunden, ein kleines Gesicht kann sich also etwas ändern.</p>
 
 <h2 id="makevideo">Ein Video erstellen</h2>
-<p>Wählen Sie ein Modell, das Videos erstellt, LTX-2.3 oder Wan 2.2 5B, dann wechselt der Tab [[Image/Video]] zu Video. LTX-2.3 braucht fünf Dateien: das Modell, den Textencoder Gemma 3 12B und die Text Projection in <code>text_encoders</code>, das Video-VAE und das Audio-VAE in <code>vae</code>. Wan 2.2 5B ist für PCs mit weniger Speicher: Die Qualität ist geringer, und es braucht drei: das Modell, den Textencoder UMT5-XXL und das Wan-2.2-VAE. Mit seiner Turbo-LoRA in <code>loras</code> erstellt es ein Video in 4 statt 30 Schritten; letztes Bild, Ton und Upscaler hat es nicht. Beide brauchen FFmpeg. Die passenden Dateien setzt das Programm selbst ein; im Block [[Model]] können Sie jede davon, auch den Upscaler, selbst wählen.</p>
+<p>Wählen Sie ein Modell, das Videos erstellt, dann wechselt der Tab [[Image/Video]] zu Video. Die passenden Dateien setzt das Programm selbst ein; im Block [[Model]] können Sie jede davon, auch den Upscaler, selbst wählen. Alle brauchen FFmpeg.</p>
+<table>
+  <tr><th>Modell</th><th>Was es bietet und welche Dateien es braucht</th></tr>
+  <tr><td>LTX 2.5</td><td>Die besten Videos, mit Ton; eine Person darin kann Ihre Worte sprechen. Dateien: das Modell, der Textencoder Gemma 4 12B sowie dasselbe Video-VAE, Audio-VAE und dieselben Upscaler wie bei LTX-2.3. Ab 32 GB RAM mit int4, ab 48 GB mit int8.</td></tr>
+  <tr><td>LTX-2.3</td><td>Videos mit Ton. Dateien: das Modell, der Textencoder Gemma 3 12B und die Text Projection in <code>text_encoders</code>, das Video-VAE und das Audio-VAE in <code>vae</code>. Ab 32 GB RAM mit int4.</td></tr>
+  <tr><td>Wan 2.2 14B</td><td>Saubere Details, kein Ton, langsam. Es gibt zwei Arten: aus Text und aus einem Bild. Dateien: zwei Hälften des Modells, der Textencoder UMT5-XXL und das Wan-2.1-VAE. Getestet auf einem PC mit 64 GB RAM.</td></tr>
+  <tr><td>Wan 2.2 5B</td><td>Für PCs mit weniger Speicher: geringere Qualität, kein Ton, kein letztes Bild, kein Upscaler. Dateien: das Modell, der Textencoder UMT5-XXL und das Wan-2.2-VAE. Mit seiner Turbo-LoRA in <code>loras</code> reichen 4 statt 30 Schritte.</td></tr>
+</table>
 <ol>
   <li><b>Beschreiben Sie die Szene</b> auf Englisch: was zu sehen ist, wer sich wie bewegt, was die Kamera tut, welche Geräusche zu hören sind.</li>
   <li><b>Fügen Sie Bilder hinzu, wenn Sie möchten.</b> Mit [[First picture]] beginnt das Video, mit [[Last picture]] endet es. Beide dürfen leer bleiben: Dann entsteht das Video allein aus dem Text.</li>
@@ -149,8 +156,13 @@
 </ol>
 <ul>
   <li><b>Fangen Sie klein an:</b> 1–2 Sekunden und die kleinste Größe. Nach dem ersten Video weiß das Programm, wie lange das nächste dauert.</li>
+  <li><b>Länge und Größe bestimmen Sie:</b> Alles darf versucht werden. Passt ein Video vielleicht nicht in den Speicher oder kann es schlechter werden, warnt das Programm in der Zeile oben, verbietet es aber nicht.</li>
   <li><b>Zeit und Speicher wachsen</b> mit der Länge und der Größe. Reicht der Speicher nicht, verkleinern Sie eines davon.</li>
   <li><b>Scharfe Videos ab 720p:</b> Lassen Sie [[Upscaler]] eingeschaltet. Das Modell erstellt ein kleineres Video, vergrößert es selbst und vollendet es. ×2 ist schneller, ×1.5 beginnt mit einem größeren Video und dauert etwa ein Drittel länger. Die Upscaler-Dateien gehören nach <code>models/latent_upscale_models</code>; fehlen sie, zeigt [[Where to get…]] die Seite.</li>
+  <li><b>Ein sprechendes Gesicht</b> braucht ein großes Bild: 1024×1024 oder mehr, oder [[Upscaler]] aus. In einem kleinen Video mit ×2 werden die Zähne schlecht.</li>
+  <li><b>Wan 2.2 14B</b> hat zwei Hälften, [[Beginning]] und [[Finish]]. Auch seine Beschleunigungs-LoRAs gibt es paarweise, eine für jede Hälfte: Die 8 Schritte sind darauf eingestellt, ohne sie fallen die Bewegungen anders aus. Legen Sie diese Dateien auf eine SSD: Dasselbe Video dauerte von der SSD 233 Sekunden, von einer Festplatte 825.</li>
+  <li><b>Ein eigenes Foto als erstes Bild:</b> Wählen Sie unter [[Shape]] ein Format, das dem Foto nahekommt, sonst werden die Ränder abgeschnitten. Das Programm warnt und nennt das Format, in dem alles zu sehen ist.</li>
+  <li><b>Eine lange Arbeit beenden:</b> [[Stop]] wartet auf das Ende des Schritts. Nach drei Sekunden wird daraus [[Stop now]]: Damit endet die Arbeit sofort. Der nächste Start dauert länger, weil das Modell neu gelesen wird.</li>
   <li><b>VAE</b> (Wan 2.2 5B): Mit [[Fast]] und einer kleinen zusätzlichen Datei ist das Video um ein Vielfaches früher fertig, [[Exact]] ist schärfer, wenn das Video mit einem Bild beginnt.</li>
   <li>[[Sound]]: Das Modell erzeugt den Ton zusammen mit dem Bild. Schalten Sie ihn aus, um ein stummes Video zu speichern.</li>
   <li><b>Die Seite darf geschlossen werden:</b> Das Video wird trotzdem fertig und gespeichert. Nur das Programm selbst muss offen bleiben.</li>
@@ -229,7 +241,7 @@
   <li><b>Öffnen Sie ein Bild,</b> um Prompt, Modell, Seed und andere Einstellungen zu sehen.</li>
   <li>[[Use these settings]] setzt sie wieder in die Felder ein, damit Sie das Bild wiederholen oder etwas ändern können.</li>
   <li>[[To input]] nimmt das Bild zum Ändern, [[Save a copy]] speichert es dort, wo Sie möchten.</li>
-  <li><b>Auf der Festplatte</b> liegen die Bilder in <code>outputs</code>, ein Ordner für jeden Tag. Prompt und Einstellungen stehen in der PNG-Datei selbst: Denken Sie daran, wenn Sie sie jemandem schicken.</li>
+  <li><b>Auf der Festplatte</b> liegen die Bilder in <code>outputs</code>, ein Ordner für jeden Tag. Prompt und Einstellungen stehen in der PNG-Datei selbst: Denken Sie daran, wenn Sie sie jemandem schicken. Der Name nennt Modell, Größe und Seed: <code>00012-z_image_turbo_int8-1024x1024-seed42.png</code>.</li>
   <li><b>Hier lässt sich nichts löschen,</b> also geht nichts aus Versehen verloren. Löschen Sie Dateien im Ordner selbst.</li>
 </ul>
 
@@ -238,6 +250,8 @@
   <li>[[Test of this PC]]: Wiederholen Sie ihn nach einer neuen Grafikkarte oder mehr Speicher.</li>
   <li>[[Backend]]: was die Bilder berechnet. CUDA ist für NVIDIA-Karten, Vulkan für jede Karte, CPU ist der Prozessor allein. [[Auto (recommended)]] nimmt das beste, das funktioniert.</li>
   <li>[[CPU threads]]: Lassen Sie das Feld leer. Eine kleinere Zahl lässt anderen Programmen Leistung, aber die Bilder dauern länger.</li>
+  <li>[[Text encoder]], [[VAE]]: „Auto“ passt für die meisten PCs. Der Prozessor hilft, wenn ein Teil nicht auf die Grafikkarte passt oder ihr Treiber versagt. Meist ist er langsamer.</li>
+  <li>[[Attention]] legt fest, wie die Schritte berechnet werden; die Liste zeigt nur, was Ihre Karte ausführen kann. [[Auto (recommended)]] nimmt auf RTX-40- und RTX-50-Karten SageAttention 2++, das die Schritte langer Videos halbieren kann. Die anderen sind zum Ausprobieren: eine wählen, dasselbe Bild mit demselben Seed erstellen und vergleichen. Ist ein Bild weiß, kaputt oder schlägt es fehl, zurück auf „Auto“ und uns Bescheid geben.</li>
   <li><b>VAE tiling</b> macht den letzten Schritt in Teilen. Das braucht weniger Speicher und ist etwas langsamer. Schalten Sie es ein, wenn das Programm ganz am Ende eines Bildes scheitert.</li>
   <li>[[Live preview while generating]] zeigt das Bild, während es entsteht. [[Preview decoder]]: Der eingebaute ist grob und kostet keine Zeit, eine TAE-Datei ist klarer, das VAE ist genau, aber langsam.</li>
   <li>[[Version]]: Eine neue Version von FrugalSDCPP wird oben auf der Seite angeboten. [[Update]] lädt sie herunter, ersetzt das Programm und startet es neu; Modelle, Bilder und Einstellungen bleiben. Die alte Version liegt in <code>previous</code>: Um zurückzugehen, schließen Sie das Programm und kopieren die Dateien von dort über die neuen.</li>
@@ -256,7 +270,7 @@
 <h3>Docker</h3>
 <ul>
   <li><b>Der Ordner ist derselbe:</b> Legen Sie Modelle in den Ordner <code>models</code> auf Ihrem PC, die Bilder erscheinen in <code>outputs</code>.</li>
-  <li><b>Das Programm sieht nur die Ordner, die es bekommt.</b> Für Modelle von einem anderen Ort ergänzen Sie <code>docker run</code> um <code>-v /pfad/zu/modellen:/more</code> und tragen <code>/more</code> unter [[Settings]], [[Folders]] ein.</li>
+  <li><b>Das Programm sieht nur die Ordner, die es bekommt.</b> Für Modelle von einem anderen Ort ergänzen Sie <code>docker run</code> um <code>-v /pfad/zu/modellen:/more</code> und tragen <code>/more</code> unter [[Settings]], [[Folders]] ein. Das Programm beachtet auch die Speichergrenze des Containers (<code>--memory</code>).</li>
   <li><b>Eine NVIDIA-Karte</b> braucht <code>--runtime nvidia --gpus all</code>, eine AMD-Karte <code>--device /dev/dri</code>. Ohne das arbeitet der Prozessor. Die vollständigen Befehle stehen in <code>README.md</code>.</li>
 </ul>
 
@@ -264,7 +278,7 @@
 <table>
   <tr><th>Was passiert</th><th>Was zu tun ist</th></tr>
   <tr><td>Das Modell ist nicht in der Liste</td><td>Prüfen Sie, ob die Datei <code>.safetensors</code> heißt, ganz heruntergeladen ist und in <code>models/diffusion_models</code> liegt. Drücken Sie dann [[Rescan models]].</td></tr>
-  <tr><td>✗ neben einer Datei</td><td>Die Datei ist nicht im Ordner. Drücken Sie [[Where to get…]].</td></tr>
+  <tr><td>✗ neben einer Datei</td><td>Die Datei ist nicht im Ordner oder beschädigt, zum Beispiel nicht vollständig heruntergeladen. Drücken Sie [[Where to get…]] und laden Sie sie erneut herunter.</td></tr>
   <tr><td>[[Convert this file to int8 first]]</td><td>Die Engine kann diese Art von Datei nicht lesen. Öffnen Sie [[Quantization]], machen Sie daraus eine int8-Datei, und sie wird von selbst gewählt.</td></tr>
   <tr><td>Zu wenig Speicher</td><td>Schließen Sie andere Programme, wählen Sie eine kleinere Größe, dann ein int4-Modell und einen int8-Text-Encoder.</td></tr>
   <tr><td>Es scheitert ganz am Ende</td><td>Dem VAE fehlt Speicher. Schalten Sie VAE tiling in [[Settings]] ein oder wählen Sie eine kleinere Größe.</td></tr>

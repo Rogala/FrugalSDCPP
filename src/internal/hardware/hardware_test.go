@@ -116,3 +116,46 @@ func TestMainCard(t *testing.T) {
 		}
 	}
 }
+
+func TestAttentions(t *testing.T) {
+	for _, c := range []struct {
+		g     GPU
+		build string
+		want  int
+	}{{GPU{Vendor: "nvidia", Compute: 6.1}, "cuda12", 0}, {GPU{Vendor: "nvidia"}, "cuda12", 0}, {GPU{Vendor: "nvidia", Compute: 7.5}, "cuda12", 1},
+		{GPU{Vendor: "nvidia", Compute: 8.6}, "cuda12", 3}, {GPU{Vendor: "nvidia", Compute: 8.9}, "cuda12", 4}, {GPU{Vendor: "nvidia", Compute: 12}, "cuda12", 4},
+		{GPU{Vendor: "nvidia", Compute: 12}, "cpu", 0}, {GPU{Vendor: "nvidia", Compute: 6.1}, "vulkan", 0}, {GPU{Vendor: "nvidia", Compute: 12}, "vulkan", 2},
+		{GPU{Vendor: "amd", Name: "AMD Radeon RX 9070"}, "vulkan", 2}, {GPU{Vendor: "amd", Name: "AMD Radeon(TM) Graphics"}, "vulkan", 0},
+		{GPU{Vendor: "intel", Name: "Intel(R) Arc(TM) B570 Graphics"}, "vulkan", 2}, {GPU{Vendor: "intel", Name: "Intel(R) UHD Graphics 730"}, "vulkan", 0}} {
+		if got := (Info{GPUs: []GPU{c.g}}).Attentions(c.build); len(got) != c.want {
+			t.Errorf("%+v on %s: %v", c.g, c.build, got)
+		}
+	}
+}
+
+func TestInContainer(t *testing.T) {
+	const gb = 1 << 30
+	for _, c := range []struct {
+		name, max, current, stat string
+		total, free              uint64
+	}{
+		{"no files: not a container", "", "", "", 64 * gb, 50 * gb},
+		{"no limit", "max\n", "1073741824\n", "", 64 * gb, 50 * gb},
+		{"limit above the PC", "137438953472\n", "1073741824\n", "", 64 * gb, 50 * gb},
+		{"24 GB, 10 used, 4 of them files", "25769803776\n", "10737418240\n", "anon 6442450944\ninactive_file 3221225472\nactive_file 1073741824\n", 24 * gb, 18 * gb},
+		{"the PC itself is nearly full", "64424509440\n", "0\n", "", 60 * gb, 50 * gb},
+		{"over the limit", "1073741824\n", "2147483648\n", "", gb, 0},
+	} {
+		dir := t.TempDir()
+		for name, text := range map[string]string{"memory.max": c.max, "memory.current": c.current, "memory.stat": c.stat} {
+			if text != "" {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if total, free := inContainer(dir, 64*gb, 50*gb); total != c.total || free != c.free {
+			t.Errorf("%s: %d, %d, want %d, %d", c.name, total, free, c.total, c.free)
+		}
+	}
+}

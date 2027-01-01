@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -64,6 +65,33 @@ var smallRadeon = regexp.MustCompile(`(?i)^(AMD )?Radeon(\(TM\))?( (RX )?Vega \d
 // Linux gives no name, only the memory set aside for it, 512 MB as a rule.
 func (g GPU) Small() bool {
 	return g.Vendor == "amd" && (smallRadeon.MatchString(g.Name) || g.Name == "AMD Radeon" && g.VRAMMB > 0 && g.VRAMMB <= 1024)
+}
+
+// Attentions are the values of --attn-type beyond flash attention that a card here may run on this build of the engine; a
+// value that the card lacks stops the loading of the model. sage2++ needs the FP8 tensor cores of Ada (8.9) and Blackwell
+// (12.x); there is no kernel for Hopper (9.0). SageAttention 3 is left out: it degrades more than 2++ (user, 2026-12-30),
+// and Sol: it changed the scene on four models of seven (user, 2027-01-01).
+// Vulkan asks the driver for int8 cooperative matrices and picks the version itself, so there it can still fail.
+func (i Info) Attentions(build string) []string {
+	g := i.BestGPU()
+	switch build {
+	case "cuda12":
+		switch {
+		case g == nil || g.Vendor != "nvidia" || g.Compute < 7.5:
+			return nil
+		case g.Compute < 8:
+			return []string{"int8"}
+		case g.Compute == 8.9 || g.Compute >= 12:
+			return []string{"sage2++", "sage1", "int8", "spark"}
+		}
+		return []string{"sage1", "int8", "spark"}
+	case "vulkan":
+		arc := slices.ContainsFunc(i.GPUs, func(c GPU) bool { return c.Vendor == "intel" && strings.Contains(c.Name, "Arc") })
+		if g == nil && arc || g != nil && (g.Vendor == "amd" && !g.Small() || g.Compute >= 7.5) {
+			return []string{"sage", "int8"}
+		}
+	}
+	return nil
 }
 
 // BestGPU is the card worth computing on: NVIDIA first, then AMD, the larger memory first; nil if there is none
@@ -216,4 +244,25 @@ func tidy(s string) string {
 		f = f[:i]
 	}
 	return strings.Join(f, " ")
+}
+
+// inContainer lowers the PC's total and free memory to what the limit of a container (docker run --memory) in dir
+// (/sys/fs/cgroup, cgroup v2) leaves. Without a limit memory.max says "max" or is not there, and nothing changes.
+func inContainer(dir string, total, free uint64) (uint64, uint64) {
+	b, _ := os.ReadFile(filepath.Join(dir, "memory.max"))
+	limit, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || limit == 0 || limit >= total {
+		return total, free
+	}
+	b, _ = os.ReadFile(filepath.Join(dir, "memory.current"))
+	used, _ := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	// Files the system keeps in memory are counted as used, but it drops them when memory is needed.
+	b, _ = os.ReadFile(filepath.Join(dir, "memory.stat"))
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && (f[0] == "inactive_file" || f[0] == "active_file") {
+			n, _ := strconv.ParseUint(f[1], 10, 64)
+			used -= min(n, used)
+		}
+	}
+	return limit, min(free, limit-min(used, limit))
 }

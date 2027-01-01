@@ -1,0 +1,13 @@
+--- a/src/model/te/llm.hpp
++++ b/src/model/te/llm.hpp
+@@ -1700,8 +1700,8 @@
+                 q = rotate(q);
+                 k = rotate(k);
+             } else if (arch == LLMArch::MISTRAL_SMALL_3_2) {
+-                q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, nullptr, 128, GGML_ROPE_TYPE_NORMAL, 8192, 1000000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
+-                k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, nullptr, 128, GGML_ROPE_TYPE_NORMAL, 8192, 1000000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
++                q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 8192, 1000000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
++                k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 8192, 1000000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
+             } else if (arch == LLMArch::MINISTRAL_3_3B) {
+                 q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 262144, 1000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
+                 k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 262144, 1000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);

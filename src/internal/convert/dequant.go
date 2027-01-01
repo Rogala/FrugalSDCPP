@@ -142,7 +142,8 @@ type Summary struct {
 	// the 1-D weights (norms), which no quantization changes (Qwen3 4B and 8B have the same layers); "v<hash>" of all
 	// names and shapes for VAEs, which are mostly convolutions. doc/model-rules/signs.py computes the same.
 	Sign string
-	// Some models share a sign. Shapes of the input or output layer tell FLUX.1 Fill and Canny / Depth from dev, and Mark,
+	// Some models share a sign. Shapes of the input or output layer tell FLUX.1 Fill and Canny / Depth from dev and
+	// Wan 2.2 14B for pictures from the one for text, keyframes_abs_pos_embedding is only in LTX 2.5, not in 2.3, and Mark,
 	// the first numbers of a VAE's last bias, tells FLUX.1's VAE from SD 3.5's and Qwen-Image's from Wan's: the same layers,
 	// other weights.
 	Shapes map[string][]int64
@@ -151,7 +152,7 @@ type Summary struct {
 
 // extrasOf fills Shapes and Mark.
 func extrasOf(f *st.File, s *Summary) {
-	for _, name := range []string{"img_in.weight", "final_layer.adaln_proj.linear.weight"} {
+	for _, name := range []string{"img_in.weight", "final_layer.adaln_proj.linear.weight", "patch_embedding.weight", "keyframes_abs_pos_embedding"} {
 		for _, p := range layerPrefixes {
 			if t := f.ByName[p+name]; t != nil {
 				if s.Shapes == nil {

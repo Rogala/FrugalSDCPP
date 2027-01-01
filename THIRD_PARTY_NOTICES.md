@@ -44,8 +44,9 @@ SOFTWARE.
 (https://github.com/ggml-org/ggml), both MIT (the license text above; ggml: Copyright (c) 2023-2024 The ggml
 authors). `sdcpp/cpu/` and `sdcpp/vulkan/` are built by us from the stable-diffusion.cpp source with our MIT
 patches (`etc/patches` in the FrugalSDCPP sources); `libc++.dll`, `libomp.dll` and `libunwind.dll` there are the LLVM
-runtime libraries (https://llvm.org, Apache License 2.0 with LLVM Exceptions); `libwebp*.dll`, `libsharpyuv.dll` and
-`libwebm.dll` are libwebp and libwebm (https://chromium.googlesource.com/webm/, BSD 3-Clause). The Vulkan build uses
+runtime libraries (https://llvm.org, Apache License 2.0 with LLVM Exceptions); libwebp and
+libwebm (https://chromium.googlesource.com/webm/, BSD 3-Clause) are inside the engine or next to it as libraries, and so
+is libopus, the sound of WebM videos (https://opus-codec.org, its license is below). The Vulkan build uses
 the Vulkan loader (`vulkan-1.dll`) that comes with the graphics driver.
 
 `sdcpp/cuda12/` is our own build of stable-diffusion.cpp for NVIDIA cards; FrugalSDCPP downloads it only for such a card. It
@@ -54,6 +55,60 @@ Attachment A of its license (https://docs.nvidia.com/cuda/eula/) allows to distr
 NVIDIA's property under that license and are only for use with FrugalSDCPP on NVIDIA graphics cards. On Windows it also
 carries `msvcp140*.dll`, `vcruntime140*.dll` and `vcomp140.dll` of the Microsoft Visual C++ Redistributable, under Microsoft's
 terms for its distributable code.
+
+The CUDA build also has the attention kernels of SageAttention (https://github.com/thu-ml/SageAttention, revision
+`d1a57a546c3d395b1ffcbeecc66d81db76f3b4b5`), Copyright (c) 2024 by SageAttention team, Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0), as adapted by stable-diffusion.cpp (`src/core/cuda/sageattention`, where its
+README lists the changes).
+
+### Opus (libopus) in the engine
+
+```
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
+```
 
 ## Alpine.js
 

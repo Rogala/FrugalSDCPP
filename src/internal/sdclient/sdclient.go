@@ -35,12 +35,23 @@ type SampleParams struct {
 type Tiling struct {
 	Enabled  bool `json:"enabled"`
 	Temporal bool `json:"temporal_tiling,omitempty"` // of a video: a few frames at a time
+	// The size of a tile in pixels and how much of it the next one covers; 0: the engine's own.
+	TileW   int     `json:"tile_size_w,omitempty"`
+	TileH   int     `json:"tile_size_h,omitempty"`
+	Overlap float64 `json:"target_overlap,omitempty"`
+}
+
+// HighNoise is the first half of a model in two files (Wan 2.2 14B): its steps come before those of SampleParams, which are
+// the steps of the second half only. The rest of the settings is shared.
+type HighNoise struct {
+	SampleSteps int `json:"sample_steps"`
 }
 
 // LoRA is one entry of the job's LoRA list; Path is relative to --lora-model-dir.
 type LoRA struct {
 	Path       string  `json:"path"`
 	Multiplier float64 `json:"multiplier"`
+	HighNoise  bool    `json:"is_high_noise,omitempty"` // for the half of the model that begins a video (Wan 2.2 14B)
 }
 
 // ImageRequest is the body of POST /sdcpp/v1/img_gen.
@@ -76,6 +87,7 @@ type VideoRequest struct {
 	FPS               int          `json:"fps"`
 	Strength          float64      `json:"strength"` // of the given frames: 1 keeps them as they are
 	SampleParams      SampleParams `json:"sample_params"`
+	HighNoise         *HighNoise   `json:"high_noise_sample_params,omitempty"`
 	VAETilingParams   Tiling       `json:"vae_tiling_params"`
 	OutputFormat      string       `json:"output_format"`
 	OutputCompression int          `json:"output_compression"` // quality of the pictures, 1 to 100
